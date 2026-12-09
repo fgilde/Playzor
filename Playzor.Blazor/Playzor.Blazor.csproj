@@ -3,7 +3,7 @@
   <Import Project="..\build\Playzor.props" />
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
@@ -18,11 +18,12 @@
     <SupportedPlatform Include="browser" />
   </ItemGroup>
 
-  <!-- central package management pins 10.x, so older target frameworks need their own floor -->
+  <!-- central package management pins 10.x, so the other target frameworks need their own version -->
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" VersionOverride="8.0.0" Condition="'$(TargetFramework)' == 'net8.0'" />
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" VersionOverride="9.0.0" Condition="'$(TargetFramework)' == 'net9.0'" />
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" VersionOverride="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
   </ItemGroup>
 
 </Project>
