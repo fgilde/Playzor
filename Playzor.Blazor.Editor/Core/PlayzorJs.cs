@@ -73,6 +73,19 @@ public static class PlayzorJs
         public const string SetMarkers = "Playzor.Editor.setMarkers";
     }
 
+    /// <summary>What the user does to the layout of the dock.</summary>
+    public static class Dock
+    {
+        /// <summary>
+        /// Reports the layout of a dock to dotnet, once after every change; the changes until now are not reported
+        /// any more. A second call for the same id replaces the first.
+        /// </summary>
+        public const string Watch = "Playzor.Dock.watch";
+
+        /// <summary>Ends the reports.</summary>
+        public const string Unwatch = "Playzor.Dock.unwatch";
+    }
+
     /// <summary>Bridge to the preview iframe, which is its own webassembly instance.</summary>
     public static class Preview
     {

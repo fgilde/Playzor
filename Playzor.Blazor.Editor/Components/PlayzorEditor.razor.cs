@@ -14,7 +14,6 @@ using MudBlazor.Extensions.Helper;
 using MudBlazor.Extensions.Options;
 using MudBlazor.Extensions.Services;
 using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using Nextended.Blazor.Models;
 using Nextended.Core.Extensions;
 using Playzor.Blazor.Editor.Services;
@@ -194,8 +193,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// layout that cannot be read or has no main tab is not used. A panel the user closed stays closed (the panels
     /// menu and <see cref="ResetLayoutAsync"/> bring it back; without the panels and the layout button in
     /// <see cref="ToolButtons"/> such a layout is not kept); a panel in it that this editor does not show
-    /// (<see cref="Panels"/>) is left out. A session restored with <see cref="PersistState"/> brings its own layout,
-    /// which is used as it was stored, the tabs of its files included.
+    /// (<see cref="Panels"/>, no NuGet) is left out. A session restored with <see cref="PersistState"/> brings its own
+    /// layout, the tabs of its open files included; what this editor does not show is left out of that one too.
     /// </summary>
     [Parameter]
     public bool RememberLayout { get; set; }
@@ -340,6 +339,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                 _hostFiles = session.Values.ToList();
             }
 
+            _otherSessionStored = true;
             await ResetOpenEditorsAsync();
             if (replacement != _replacements) return false;
 
@@ -508,6 +508,17 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private IList<string> CodeFileNames { get; set; } = new List<string>();
 
     private MudExDockLayout _dock;
+
+    /// <summary>The dock as the markup creates it: again after every visit to the small screen.</summary>
+    private MudExDockLayout Dock
+    {
+        set
+        {
+            _dock = value;
+            _ = WatchNewDockAsync(value);
+        }
+    }
+
     private DotNetObjectReference<PlayzorEditor> _dotNetRef;
     private CodeFile _activeCodeFile;
     private IEnumerable<CodeFile> _lastFilesParameter;
@@ -677,7 +688,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             // the default layout knows the fixed panels only, so restored editor tabs would end up
             // without a dock panel — they belong to a stored layout
             _openFiles.Clear();
-            _initialLayoutJson = remembered ?? InitialLayoutJson ?? BuildDefaultLayoutJson();
+            _initialLayoutJson = remembered ?? FirstLayout();
         }
 
         _activeCodeFile ??= MainOrBlank;
@@ -726,7 +737,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     {
         if (firstRender)
         {
-            _dotNetRef = DotNetObjectReference.Create(this);
+            _dotNetRef ??= DotNetObjectReference.Create(this);
             JsRuntime.InvokeVoid(PlayzorJs.Initialize, _dotNetRef);
         }
 
@@ -749,16 +760,17 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         _disposed = true;
         _filesKnown.TrySetResult();
         _hostCompile.Cancel();
-        _dotNetRef?.Dispose();
         try
         {
             JsRuntime.InvokeVoid(PlayzorJs.Dispose);
+            JsRuntime.InvokeVoid(PlayzorJs.Dock.Unwatch, DockId);
         }
         catch
         {
             // the circuit may already be gone
         }
 
+        _dotNetRef?.Dispose();
         await base.DisposeAsync();
     }
 
@@ -770,6 +782,12 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private sealed record StoredSession(Dictionary<string, CodeFile> Files, List<string> OpenFiles, string Layout);
 
     private StoredSession _storedSession;
+
+    /// <summary>
+    /// The session in storage, if any, is not the one on screen: it was offered, or the files were replaced since. Its
+    /// layout names the tabs of its files, so the one on screen must not take its place.
+    /// </summary>
+    private bool _otherSessionStored;
 
     /// <summary>True while a stored session was found and neither restored nor dismissed.</summary>
     public bool HasStoredSession => _storedSession != null;
@@ -802,7 +820,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
             // with RememberLayout InitialLayoutJson is the first layout only: the one of the session comes before it,
             // and when the session has none, the start goes on to the remembered one
-            var layout = (RememberLayout ? null : InitialLayoutJson) ?? await Storage.GetItemAsStringAsync(_keys.Layout);
+            var layout = RememberLayout || InitialLayoutJson == null
+                ? WithShownPanels(await Storage.GetItemAsStringAsync(_keys.Layout), openFiles, needsMainTab: true)
+                : HostLayout(openFiles);
             if (string.IsNullOrWhiteSpace(layout) || layout == "{}")
                 layout = null;
 
@@ -810,6 +830,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             {
                 // keep it aside and let the user decide — the default snippet, or what the host has set, greets them meanwhile
                 _storedSession = new StoredSession(stored, openFiles, layout);
+                _otherSessionStored = true;
                 return false;
             }
 
@@ -872,6 +893,11 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         await Storage.SetItemAsync(_keys.Code, CodeFiles);
         await Storage.SetItemAsync(_keys.OpenFiles, _openFiles.Where(f => f != null).ToList());
+
+        if (!_otherSessionStored) return;
+        _otherSessionStored = false;
+        if (await ReadLayoutAsync() is { } layout) // the one in storage is that of the session before
+            await Storage.SetItemAsStringAsync(_keys.Layout, layout);
     }
 
     /// <summary>Tells the host about every file it has not got yet, after the reports before.</summary>
@@ -1302,6 +1328,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             _editorDomIds.Remove(path);
         StateHasChanged();
         await Task.Delay(60); // let dispose-signals reach the dock before new content renders
+        WatchLayout(); // it was not the user who closed these tabs
     }
 
     private async Task OpenDiagnosticAsync(CompilationDiagnostic diagnostic)
@@ -1723,7 +1750,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         // a layout restore tears every panel down before rebuilding — those removals are
         // not the user closing a file, so they must not tombstone the open files
         if (_restoringLayout) return;
-        if (panelId?.StartsWith("ed:") != true) return;
+        if (panelId?.StartsWith("ed:") != true) return; // the layout without it is stored by HandleLayoutChangedAsync
 
         var path = panelId[3..];
         var idx = _openFiles.IndexOf(path);
@@ -1768,14 +1795,76 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private Dictionary<string, string> _namedLayouts = new();
     private bool _restoringLayout;
 
-    private async Task PersistLayoutAsync()
+    /// <summary>Has a dock that was just created report its layout, as soon as its script is up.</summary>
+    private async Task WatchNewDockAsync(MudExDockLayout dock)
     {
-        if (_dock == null || !(PersistState || RememberLayout)) return;
+        if (dock == null) return;
+        await dock.WaitReferenceCreatedAsync();
+        if (ReferenceEquals(dock, _dock))
+            WatchLayout();
+    }
+
+    /// <summary>
+    /// Has the dock report its layout to <see cref="HandleLayoutChangedAsync"/> after every change from here on. What
+    /// changed until now is not reported any more, so this also ends a change that is not the user's.
+    /// </summary>
+    private void WatchLayout()
+    {
+        if (_disposed || _dock?.JsReference == null) return;
+        try
+        {
+            _dotNetRef ??= DotNetObjectReference.Create(this);
+            JsRuntime.InvokeVoid(PlayzorJs.Dock.Watch, DockId, _dock.JsReference, _dotNetRef);
+        }
+        catch
+        {
+            // layout persistence is best effort
+        }
+    }
+
+    /// <summary>Called by the script of the editor when the user has changed the layout of the dock.</summary>
+    [JSInvokable]
+    public async Task HandleLayoutChangedAsync(string layoutJson)
+    {
+        if (_disposed || _restoringLayout || !DockLayoutJson.IsComplete(layoutJson)) return;
+        try
+        {
+            if (PersistState && !_otherSessionStored && !HasPanelClosedForGood(layoutJson))
+            {
+                await Storage.SetItemAsStringAsync(_keys.Layout, layoutJson);
+                // the two are read together: a tab without its file or a file without its tab would be a dead one
+                await Storage.SetItemAsync(_keys.OpenFiles, _openFiles.Where(f => f != null).ToList());
+            }
+
+            await StoreRememberedLayoutAsync(layoutJson);
+        }
+        catch
+        {
+            // layout persistence is best effort
+        }
+    }
+
+    /// <summary>The layout of the dock right now; null when there is none to store.</summary>
+    private async Task<string> ReadLayoutAsync()
+    {
+        if (_dock == null || _restoringLayout) return null;
         try
         {
             var json = await _dock.SaveLayoutAsync();
-            if (!string.IsNullOrWhiteSpace(json) && json != "{}")
-                await StoreLayoutAsync(json);
+            return DockLayoutJson.IsComplete(json) ? json : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task PersistLayoutAsync()
+    {
+        if (!(PersistState || RememberLayout) || await ReadLayoutAsync() is not { } json) return;
+        try
+        {
+            await StoreLayoutAsync(json);
         }
         catch
         {
@@ -1788,7 +1877,17 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     {
         if (PersistState)
             await Storage.SetItemAsStringAsync(_keys.Layout, json);
-        if (RememberLayout && WithMainPanelAs(json, MainEditorPanelId, RememberedMainPanelId) is { } remembered)
+        await StoreRememberedLayoutAsync(json);
+    }
+
+    /// <summary>The main tab in a remembered layout, whatever the main file of the session is called.</summary>
+    private const string RememberedMainPanelId = "ed:main";
+
+    /// <summary>For sessions with other files: without the tabs of files, and the main tab without the name of its file.</summary>
+    private async Task StoreRememberedLayoutAsync(string json)
+    {
+        if (RememberLayout && WithShownPanels(json, [], needsMainTab: true) is { } shown && !HasPanelClosedForGood(shown)
+            && DockLayoutJson.Rename(shown, MainEditorPanelId, RememberedMainPanelId, title: null) is { } remembered)
             await Storage.SetItemAsStringAsync(_keys.RememberedLayout, remembered);
     }
 
@@ -1797,7 +1896,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     {
         try
         {
-            return WithMainPanelAs(await Storage.GetItemAsStringAsync(_keys.RememberedLayout), RememberedMainPanelId, MainEditorPanelId);
+            var remembered = DockLayoutJson.Rename(await Storage.GetItemAsStringAsync(_keys.RememberedLayout), RememberedMainPanelId, MainEditorPanelId, FileTitle(_mainFile));
+            return WithShownPanels(remembered, [], needsMainTab: true) is { } shown && !HasPanelClosedForGood(shown) ? shown : null;
         }
         catch
         {
@@ -1805,89 +1905,34 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         }
     }
 
-    /// <summary>The main tab in a remembered layout, whatever the main file of the session is called.</summary>
-    private const string RememberedMainPanelId = "ed:main";
+    /// <summary>The layout the editor starts with when it has none in storage.</summary>
+    private string FirstLayout() => HostLayout([]) ?? BuildDefaultLayoutJson();
+
+    /// <summary><see cref="InitialLayoutJson"/>, which needs no main tab. One that cannot be read goes to the dock as it is: it arranges the panels itself then.</summary>
+    private string HostLayout(IReadOnlyCollection<string> openFiles) =>
+        DockLayoutJson.PanelIds(InitialLayoutJson) == null ? InitialLayoutJson : WithShownPanels(InitialLayoutJson, openFiles);
 
     /// <summary>
-    /// A dock layout for sessions with other files: the tabs of the files and the panels this editor does not show
-    /// (<see cref="Panels"/>, no NuGet) are taken out, groups they leave empty too, and the main tab goes from one
-    /// id to the other. Used in both directions, to remember a layout and to start with a remembered one.
+    /// A layout, wherever it comes from, without what the dock could fill with nothing: the panels of the editor that
+    /// this one does not show (<see cref="Panels"/>, no NuGet) and the tabs of files that are not open. A panel that is
+    /// missing was closed, the panels menu has it. What else is there is a panel of the host (ChildContent) and stays.
     /// </summary>
-    /// <returns>
-    /// Null for a layout that is none of this editor's: it cannot be read or has no main tab. Also for one with a
-    /// panel closed when the editor has neither the panels nor the layout menu.
-    /// </returns>
-    private string WithMainPanelAs(string layoutJson, string from, string to)
+    /// <returns>Null when the layout cannot be read, when nothing is left of it, or when it lacks a main tab it needs.</returns>
+    private string WithShownPanels(string layoutJson, IReadOnlyCollection<string> openFiles, bool needsMainTab = false)
     {
-        JObject layout;
-        try
-        {
-            layout = JObject.Parse(layoutJson);
-        }
-        catch
-        {
-            return null;
-        }
-
-        if (layout["panels"] is not JObject panels || layout["grid"]?["root"] is not JObject)
-            return null;
-
-        // out: the tabs of the other files, and a panel of the editor's that this editor does not show, which the
-        // dock could fill with nothing. A panel that is missing was closed, the panels menu has it. What else is
-        // there is a panel of the host (ChildContent) and stays.
-        var removed = panels.Properties().Select(p => p.Name)
-            .Where(id => id != from && (id.StartsWith("ed:") || StaticPanels.TryGetValue(id, out var own) && !HasPanel(own.Panel))).ToHashSet();
-        foreach (var id in removed)
-            panels.Remove(id);
-
-        if (panels[from] is not JObject main)
-            return null;
-
-        // a closed panel comes back from the panels menu or from the reset in the layout menu. An editor that has
-        // neither keeps no layout with a panel closed: it would be closed at every start (packages: opened on demand)
-        if (!HasButton(PlayzorToolButtons.Panels) && !HasButton(PlayzorToolButtons.Layout)
-            && AvailablePanels.Any(p => p.Value.Panel != PlayzorPanels.Packages && panels[p.Key] == null))
-            return null;
-
-        // the main tab by its other name; its title is the name of a file, which a remembered layout does not keep
-        panels.Remove(from);
-        foreach (var property in main.Properties().Where(p => p.Value.Type == JTokenType.String && (string)p.Value == from).ToList())
-            property.Value = to;
-        if (to == RememberedMainPanelId)
-            main.Remove("title");
-        else
-            main["title"] = FileTitle(_mainFile);
-        panels[to] = main;
-
-        var hasMain = false;
-        var emptied = new HashSet<string>();
-        foreach (var group in layout.Descendants().OfType<JObject>().Where(o => o["views"] is JArray).ToList())
-        {
-            var before = group["views"].Count();
-            var views = group["views"].Select(v => (string)v).Where(v => !removed.Contains(v)).Select(v => v == from ? to : v).ToList();
-            hasMain |= views.Contains(to);
-            group["views"] = new JArray(views);
-            if ((string)group["activeView"] is { } active)
-                group["activeView"] = active == from ? to : removed.Contains(active) ? views.FirstOrDefault() : active;
-            // a group that had no views before is dockview's: the hidden place a popped out panel returns to
-            if (views.Count > 0 || before == 0) continue;
-
-            // a group that held nothing but what was taken out: gone, and so is a branch it was alone in
-            emptied.Add((string)group["id"]);
-            var node = group.Parent?.Parent as JObject;
-            while (node?.Parent is JArray siblings)
-            {
-                node.Remove();
-                if (siblings.Count > 0) break;
-                node = siblings.Parent?.Parent as JObject;
-            }
-        }
-
-        if (!hasMain) return null;
-        if (emptied.Contains((string)layout["activeGroup"]))
-            layout.Remove("activeGroup");
-        return layout.ToString(Formatting.None);
+        var shown = DockLayoutJson.Without(layoutJson, id => id.StartsWith("ed:")
+            ? id != MainEditorPanelId && !openFiles.Contains(id[3..])
+            : StaticPanels.TryGetValue(id, out var own) && !HasPanel(own.Panel));
+        return needsMainTab && DockLayoutJson.PanelIds(shown)?.Contains(MainEditorPanelId) != true ? null : shown;
     }
+
+    /// <summary>
+    /// A closed panel comes back from the panels menu or from the reset in the layout menu. An editor that has neither
+    /// keeps no layout with a panel closed: it would be closed at every start (packages: opened on demand).
+    /// </summary>
+    private bool HasPanelClosedForGood(string layoutJson) =>
+        !HasButton(PlayzorToolButtons.Panels) && !HasButton(PlayzorToolButtons.Layout)
+        && AvailablePanels.Any(p => p.Value.Panel != PlayzorPanels.Packages && DockLayoutJson.PanelIds(layoutJson)?.Contains(p.Key) != true);
 
     private async Task LoadNamedLayoutsAsync()
     {
@@ -1918,7 +1963,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     }
 
     private Task ApplyNamedLayoutAsync(string name)
-        => _namedLayouts.TryGetValue(name, out var json) ? ApplyLayoutAsync(json) : Task.CompletedTask;
+        => _namedLayouts.TryGetValue(name, out var json) ? ApplyLayoutAsync(WithShownPanels(json, _openFiles, needsMainTab: true)) : Task.CompletedTask;
 
     private async Task ApplyLayoutAsync(string json, bool persist = true)
     {
@@ -1929,6 +1974,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         {
             await _dock.RestoreLayoutAsync(json);
             await Task.Delay(100); // let the teardown events pass while the guard is up
+            WatchLayout(); // and drop the report of them
         }
         finally
         {
@@ -1961,7 +2007,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         CollectAllEditorContent();
         // extra editor tabs have to go before the restore: the default layout has no panel for them
         await ResetOpenEditorsAsync();
-        await ApplyLayoutAsync(InitialLayoutJson ?? BuildDefaultLayoutJson(), persist: false);
+        await ApplyLayoutAsync(FirstLayout(), persist: false);
     }
 
     /// <summary>

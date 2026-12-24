@@ -120,9 +120,14 @@ public class PlayzorEditorHostFilesTests
         public string Layout { get; set; } = "{}";
         public List<(string Name, object[] Args)> Calls { get; } = [];
 
+        /// <summary>What else happens while the dock puts a layout back.</summary>
+        public Func<Task> WhileRestoring { get; set; }
+
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args)
         {
             Calls.Add((identifier, args));
+            if (identifier == "fromJSON" && WhileRestoring != null)
+                return new ValueTask<TValue>(Restore());
             var panels = JObject.Parse(Layout)["panels"] as JObject;
             if (identifier == "addPanelByOptions" && panels != null)
             {
@@ -140,6 +145,12 @@ public class PlayzorEditorHostFilesTests
                 "getPanelIds" => (TValue)(object)(panels?.Properties().Select(p => p.Name).ToArray() ?? []),
                 _ => default,
             });
+
+            async Task<TValue> Restore()
+            {
+                await WhileRestoring();
+                return default;
+            }
         }
 
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object[] args) => InvokeAsync<TValue>(identifier, args);
@@ -1379,6 +1390,213 @@ public class PlayzorEditorHostFilesTests
         Assert.That(Written(js).Distinct(), screen == Breakpoint.Lg ? Is.EqualTo(new[] { Key }) : Is.Empty, "a small screen has no dock");
         foreach (var file in new[] { "secret", "app.json", "css" })
             Assert.That(storage.Values, Has.None.Contains(file));
+    }
+
+    /// <summary>What the script reports when the layout of the dock has changed and the hand is off it.</summary>
+    private static Task ChangedAsync(EditorHost host, string layout) => host.InvokeAsync(() => host.Editor.HandleLayoutChangedAsync(layout));
+
+    private static Dictionary<string, object> Persisting(bool session, bool remember, Dictionary<string, object> more = null) =>
+        Remembering(new(more ?? []) { [nameof(PlayzorEditor.PersistState)] = session, [nameof(PlayzorEditor.RememberLayout)] = remember, [nameof(PlayzorEditor.AutoRestoreState)] = true });
+
+    private static readonly PlayzorStorageKeys Keys = new("apps");
+
+    [Test, Combinatorial]
+    public async Task A_panel_the_user_closes_is_gone_from_the_stored_layouts([Values("files", "preview", "errors", "console", "packages")] string closed, [Values] bool session, [Values] bool remember)
+    {
+        var (js, storage) = Browser();
+        await using var host = await HostAsync(null, Persisting(session, remember), js, Breakpoint.Lg);
+        string[] all = ["files", "preview", "errors", "console", "packages"];
+        string[] left = [.. all.Where(p => p != closed)];
+        await DockAsync(host, Layout("1", [Leaf("1", 570, "ed:" + Main), .. left.Select((p, i) => Leaf($"{i + 2}", 300, p))]));
+
+        await host.InvokeAsync(() => { typeof(PlayzorEditor).GetMethod("HandlePanelRemoved", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(host.Editor, [closed]); return Task.CompletedTask; });
+        await ChangedAsync(host, Layout("1", [Leaf("1", 570, "ed:" + Main), .. left.Select((p, i) => Leaf($"{i + 2}", 300, p))]));
+
+        Assert.That(storage.ContainsKey(Keys.Layout), Is.EqualTo(session));
+        Assert.That(storage.ContainsKey(Key), Is.EqualTo(remember));
+        if (session) Assert.That(PanelsOf(storage[Keys.Layout]), Is.EquivalentTo(left.Append("ed:" + Main)));
+        if (remember) Assert.That(PanelsOf(storage[Key]), Is.EquivalentTo(left.Append("ed:main")));
+        if (!session && !remember) Assert.That(Written(js), Is.Empty);
+    }
+
+    [Test]
+    public async Task A_layout_being_put_back_stores_nothing_of_what_it_tears_down()
+    {
+        var (js, storage) = Browser();
+        await using var host = await HostAsync(Session(), Remembering(), js, Breakpoint.Lg);
+        var dock = await DockAsync(host, WithAppJson);
+        dock.WhileRestoring = async () =>
+        {
+            await ChangedAsync(host, Layout("1", Leaf("1", 570, "ed:" + Main)));
+            await host.InvokeAsync("HandlePanelMovedAsync", new DockviewMovePanelEvent("files", "2", "3", 0));
+        };
+
+        await host.InvokeAsync(host.Editor.ResetLayoutAsync);
+
+        Assert.That(dock.Calls.Select(c => c.Name), Does.Contain("fromJSON"));
+        Assert.That(storage, Is.Empty);
+        Assert.That(js.Calls.Last(c => c.Name.StartsWith("Playzor.Dock.")).Name, Is.EqualTo(PlayzorJs.Dock.Watch), "the changes of the restore that are not reported yet are dropped");
+
+        await ChangedAsync(host, WithAppJson);
+        Assert.That(storage.Keys, Is.EqualTo(new[] { Key }), "what the user does afterwards is stored");
+    }
+
+    [Test]
+    public async Task Tabs_that_close_because_the_host_sets_other_files_are_no_change_of_the_user()
+    {
+        var (js, _) = Browser();
+        await using var host = await HostAsync(Session(F("app.json", "{}")), Remembering(), js, Breakpoint.Lg);
+        await DockAsync(host, WithAppJson);
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("app.json"));
+        Assert.That(js.Calls.Select(c => c.Name), Has.None.EqualTo(PlayzorJs.Dock.Watch));
+
+        await host.InvokeAsync(() => host.Editor.SetFilesAsync(Session()));
+
+        Assert.That(js.Calls.Count(c => c.Name == PlayzorJs.Dock.Watch), Is.EqualTo(1), "the watch starts anew, and what it had not reported yet is dropped");
+    }
+
+    /// <summary>While the window of a popped out panel opens, the dock lists the panel and no group has it: put back, it would be gone.</summary>
+    [Test]
+    public async Task A_layout_with_a_panel_on_its_way_is_not_stored()
+    {
+        var (js, _) = Browser();
+        await using var host = await HostAsync(null, Persisting(true, true), js, Breakpoint.Lg);
+        var halfway = JObject.Parse(WithAppJson);
+        halfway["panels"]!["packages"] = new JObject { ["id"] = "packages", ["contentComponent"] = "packages" };
+        await DockAsync(host, halfway.ToString(Newtonsoft.Json.Formatting.None));
+
+        await ChangedAsync(host, halfway.ToString(Newtonsoft.Json.Formatting.None));
+        await host.InvokeAsync("HandlePanelMovedAsync", new DockviewMovePanelEvent("files", "2", "3", 0));
+
+        Assert.That(Written(js), Is.Empty);
+    }
+
+    [Test]
+    public async Task A_disposed_editor_stores_no_layout()
+    {
+        var (js, _) = Browser();
+        var host = await HostAsync(null, Persisting(true, true), js, Breakpoint.Lg);
+        var editor = host.Editor;
+        await host.DisposeAsync();
+
+        await editor.HandleLayoutChangedAsync(WithAppJson);
+
+        Assert.That(Written(js), Is.Empty);
+        Assert.That(js.Calls.Select(c => c.Name), Does.Contain(PlayzorJs.Dock.Unwatch));
+    }
+
+    /// <summary>The layout in storage belongs to the files next to it: with the default snippet on screen it is that of the offered session.</summary>
+    [Test]
+    public async Task The_layout_of_an_offered_session_stays_until_another_session_is_stored()
+    {
+        var (js, storage) = BrowserWithSession(ownLayout: true, remembered: false);
+        await using var host = await HostAsync(null, Persisting(true, false, new() { [nameof(PlayzorEditor.InitialLayoutJson)] = null }), js, Breakpoint.Lg);
+        await using var offering = await HostAsync(null, Remembering(new() { [nameof(PlayzorEditor.PersistState)] = true, [nameof(PlayzorEditor.InitialLayoutJson)] = null }), js, Breakpoint.Lg);
+        var mine = Layout("1", Leaf("1", 222, "ed:" + Main), Leaf("4", 580, "preview"));
+        await DockAsync(offering, mine);
+
+        await ChangedAsync(offering, mine);
+        Assert.That(Size(storage[Keys.Layout]), Is.EqualTo(555));
+        Assert.That(storage, Does.ContainKey(Key), "the remembered one belongs to no session");
+
+        await offering.RunAsync();
+        Assert.That(Size(storage[Keys.Layout]), Is.EqualTo(222), "stored with the files it belongs to");
+        await ChangedAsync(offering, Layout("1", Leaf("1", 333, "ed:" + Main)));
+        Assert.That(Size(storage[Keys.Layout]), Is.EqualTo(333));
+
+        await ChangedAsync(host, Layout("1", Leaf("1", 444, "ed:" + Main)));
+        Assert.That(Size(storage[Keys.Layout]), Is.EqualTo(444), "a restored session is the stored one");
+    }
+
+    [Test]
+    public async Task Without_the_panels_and_the_layout_menu_a_closed_panel_is_not_stored_with_the_session_either()
+    {
+        var (js, storage) = Browser();
+        await using var host = await HostAsync(null, Persisting(true, false, new() { [nameof(PlayzorEditor.ToolButtons)] = PlayzorToolButtons.All & ~(PlayzorToolButtons.Panels | PlayzorToolButtons.Layout) }), js, Breakpoint.Lg);
+
+        await ChangedAsync(host, Layout("1", Leaf("1", 570, "ed:" + Main), Leaf("4", 580, "preview")));
+        Assert.That(storage, Is.Empty);
+        await ChangedAsync(host, WithAppJson);
+        Assert.That(storage, Does.ContainKey(Keys.Layout));
+    }
+
+    private static readonly string WithDeadPanels = Layout("5",
+        Leaf("1", 555, "ed:" + Main, "ed:app.json", "ed:gone.css"), Leaf("5", 200, "packages"), Leaf("2", 250, "files"), Leaf("3", 300, "console", "errors"), Leaf("4", 580, "preview"), Leaf("9", 200, "publish"));
+
+    private static void AssertNoDeadPanels(string layout, params string[] tabs)
+    {
+        Assert.That(PanelsOf(layout), Is.EquivalentTo(new[] { "ed:" + Main, "files", "errors", "preview", "publish" }.Concat(tabs)));
+        Assert.That(Groups(JObject.Parse(layout)), Is.EqualTo(new[] { "1:" + string.Join(" ", tabs.Prepend("ed:" + Main)), "2:files", "3:errors", "4:preview", "9:publish" }));
+        Assert.That(JObject.Parse(layout)["activeGroup"], Is.Null);
+        Assert.That(Size(layout), Is.EqualTo(555), "the rest stays");
+    }
+
+    /// <summary>No NuGet, and a host without the console: the dock could fill those panels with nothing.</summary>
+    [Test, Combinatorial]
+    public async Task A_layout_from_any_source_shows_no_panel_the_editor_does_not_have([Values("session", "offered", "first", "reset", "saved")] string source, [Values] bool remember)
+    {
+        var (js, storage) = Browser();
+        var parameters = Persisting(true, remember, new() { [nameof(PlayzorEditor.Panels)] = PlayzorPanels.All & ~PlayzorPanels.Console });
+        parameters[nameof(PlayzorEditor.AutoRestoreState)] = source != "offered";
+        parameters[nameof(PlayzorEditor.InitialLayoutJson)] = source is "first" or "reset" ? WithDeadPanels : null;
+        if (source is "session" or "offered")
+        {
+            storage[Keys.Code] = JsonSerializer.Serialize(Session(F("app.json", "{}")).ToDictionary(f => f.Path));
+            storage[Keys.OpenFiles] = "[\"app.json\"]";
+            storage[Keys.Layout] = WithDeadPanels;
+        }
+
+        await using var host = await HostAsync(null, parameters, js, Breakpoint.Lg, nuGet: false);
+        if (source is "session" or "first")
+        {
+            AssertNoDeadPanels(await StartLayoutAsync(host), source == "session" ? ["ed:app.json"] : []);
+            return;
+        }
+
+        var dock = await DockAsync(host);
+        if (source == "saved")
+        {
+            storage[Keys.NamedLayouts] = JsonSerializer.Serialize(new Dictionary<string, string> { ["mine"] = WithDeadPanels });
+            await host.InvokeAsync("LoadNamedLayoutsAsync");
+            await host.InvokeAsync("ApplyNamedLayoutAsync", "mine");
+        }
+        else
+        {
+            await host.InvokeAsync(source == "reset" ? host.Editor.ResetLayoutAsync : host.Editor.RestoreStoredSessionAsync);
+        }
+
+        AssertNoDeadPanels((string)dock.Calls.Single(c => c.Name == "fromJSON").Args[0], source == "offered" ? ["ed:app.json"] : []);
+    }
+
+    [TestCase("no json")]
+    [TestCase("{\"grid\":{},\"panels\":{}}")]
+    [TestCase(null)]
+    public async Task A_layout_of_a_session_that_cannot_be_used_is_dropped(string stored)
+    {
+        var (js, storage) = BrowserWithSession(ownLayout: true, remembered: true);
+        storage[Keys.Layout] = stored ?? Layout("4", Fixed); // no main tab
+
+        await using var host = await HostAsync(null, Persisting(true, true), js, Breakpoint.Lg);
+
+        Assert.That(Size(await StartLayoutAsync(host)), Is.EqualTo(777), "as a session without a layout: the remembered one");
+    }
+
+    [Test]
+    public async Task A_first_layout_of_which_nothing_is_left_gives_way_to_the_built_in_one()
+    {
+        await using var host = await HostAsync(Session(), new() { [nameof(PlayzorEditor.InitialLayoutJson)] = Layout("4", Leaf("4", 580, "packages")) }, page: Breakpoint.Lg, nuGet: false);
+
+        Assert.That(PanelsOf(await StartLayoutAsync(host)), Is.EquivalentTo(new[] { "ed:" + Main, "files", "errors", "console", "preview" }));
+    }
+
+    /// <summary>A host may show the preview alone: its own layout needs no main tab.</summary>
+    [Test]
+    public async Task The_first_layout_of_the_host_need_not_have_the_main_tab()
+    {
+        var preview = Layout("4", Leaf("4", 580, "preview"));
+        await using var host = await HostAsync(Session(), new() { [nameof(PlayzorEditor.InitialLayoutJson)] = preview }, page: Breakpoint.Lg);
+
+        Assert.That(await StartLayoutAsync(host), Is.EqualTo(preview));
     }
 
     #endregion

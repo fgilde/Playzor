@@ -161,6 +161,65 @@ Object.assign(window.Playzor, {
     }
 });
 
+// MudExDockLayout raises no event for a resize, a closed group or a pop-out. The dockview below it has one for every
+// change of the layout, and it is raised when a splitter is let go, not while it moves.
+window.Playzor.Dock = window.Playzor.Dock || (function () {
+    const DELAY = 300; // one report for what belongs together
+    const _watches = new Map(); // dock id -> function that ends the watch
+
+    // while the window of a popped out panel opens, its group is in no document
+    const allPlaced = api => api.groups.every(g => !g.panels.length || g.element.isConnected);
+
+    function unwatch(id) {
+        _watches.get(id)?.();
+        _watches.delete(id);
+    }
+
+    function watch(id, dock, dotNet) {
+        unwatch(id);
+
+        let timer = 0, subscription = null, leaving = false;
+
+        const report = () => {
+            clearTimeout(timer);
+            timer = 0;
+            if (dock.containerRef.isConnected) { dotNet.invokeMethodAsync('HandleLayoutChangedAsync', dock.toJSON()); }
+        };
+        const onChange = () => {
+            if (leaving) { return; }
+            clearTimeout(timer);
+            timer = setTimeout(report, DELAY);
+        };
+        // dockview closes the popped out windows when the page goes, and the page lives on until the next one answers:
+        // what the user did is reported now, what happens from here on is not theirs. A page that stays (a download)
+        // goes on with the next click.
+        const onLeave = () => {
+            if (timer && subscription) { report(); }
+            leaving = true;
+        };
+        const onStay = () => { leaving = false; };
+
+        // the layout the dock starts with or puts back is no change, nor are the windows it opens for it
+        const start = () => {
+            if (dock.api && allPlaced(dock.api)) { subscription = dock.api.onDidLayoutChange(onChange); }
+            else { timer = setTimeout(() => { timer = 0; start(); }, 50); }
+        };
+
+        // capture: before the listener of dockview
+        window.addEventListener('beforeunload', onLeave, true);
+        window.addEventListener('pointerdown', onStay, true);
+        _watches.set(id, () => {
+            clearTimeout(timer);
+            subscription?.dispose();
+            window.removeEventListener('beforeunload', onLeave, true);
+            window.removeEventListener('pointerdown', onStay, true);
+        });
+        start();
+    }
+
+    return { watch, unwatch };
+}());
+
 window.Playzor.__providerRegistered = false;
 window.Playzor.Editor = window.Playzor.Editor || (function () {
     // one monaco editor + model per id (dock panel); model per file keeps undo/scroll state

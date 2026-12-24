@@ -138,7 +138,7 @@
         <MudHidden Breakpoint="Breakpoint.SmAndDown" Invert="false">
             @if (_sessionKnown)
             {
-            <MudExDockLayout @ref="_dock" Id="@DockId" Class="playzor-dock-host" ContainerStyle="@DockContainerStyleStr()"
+            <MudExDockLayout @ref="Dock" Id="@DockId" Class="playzor-dock-host" ContainerStyle="@DockContainerStyleStr()"
                              InitialLayoutJson="@_initialLayoutJson" PopoutUrl="@PopoutUrl"
                              OnPanelRemoved="HandlePanelRemoved" OnPanelMoved="HandlePanelMovedAsync" OnActiveChanged="HandleActivePanelChanged">
                 @* first panel becomes the grid base (center). The main file always exists and is never closable. *@
