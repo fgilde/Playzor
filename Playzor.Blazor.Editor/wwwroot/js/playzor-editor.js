@@ -305,10 +305,16 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
         for (const change of changes) {
             if (line < change.start) { break; }
             if (line >= change.end) { shift = change.newEnd - change.end; continue; }
+
+            // the shortest way may keep other lines than this one; there once before and after, it is the same line
+            const again = after.indexOf(before[line]);
+            if (again >= 0 && after.indexOf(before[line], again + 1) < 0 && before.indexOf(before[line]) === before.lastIndexOf(before[line])) {
+                return { line: again, column: column };
+            }
             if (change.newStart === change.newEnd) { return { line: change.newStart, column: 0, removed: true }; }
 
             // the line most like it, of equal ones the nearest
-            let best = -1, bestLine = 0, bestPart;
+            let best = -Infinity, bestLine = 0, bestPart;
             const same = line - change.start + change.newStart;
             for (let i = change.newStart; i < change.newEnd; i++) {
                 const part = _difference(before[line], after[i]);
@@ -454,9 +460,17 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
 
             // on the model, not the editor: a read only editor takes no edits. No selections are handed over with it:
             // monaco would scroll to the caret.
-            model.pushStackElement();
-            model.pushEditOperations(editor.getSelections(), edits, () => null);
-            model.pushStackElement();
+            // Monaco takes the indentation it gave to a blank line away with the next edit beside it; the text has to be
+            // the applied one, and the user may be about to type there.
+            const trims = model.getOptions().trimAutoWhitespace;
+            model.updateOptions({ trimAutoWhitespace: false });
+            try {
+                model.pushStackElement();
+                model.pushEditOperations(editor.getSelections(), edits, () => null);
+                model.pushStackElement();
+            } finally {
+                model.updateOptions({ trimAutoWhitespace: trims });
+            }
             editor.setSelections(selections.map(places => monaco.Selection.fromPositions(...places.map(p => model.validatePosition(p)))));
 
             const moved = editor.getTopForLineNumber(placeAfter(first, 1, false).lineNumber) - firstTop;

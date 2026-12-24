@@ -85,7 +85,6 @@ public partial class FileTree
                 Path = string.Join('/', folder.First().Segments.Take(depth + 1)),
                 Text = folder.Key,
                 Icon = Icons.Material.Outlined.Folder,
-                Expanded = true,
                 Children = BuildLevel(folder.ToList(), depth + 1),
             });
         }
