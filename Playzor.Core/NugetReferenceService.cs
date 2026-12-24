@@ -18,7 +18,13 @@ public class NugetReferenceService
     private readonly MudExFileService _fileService;
     private static readonly ConcurrentDictionary<string, List<(string AssemblyName, byte[] AssemblyBytes)>> _packageCache = new();
     private static readonly ConcurrentDictionary<string, IReadOnlyList<NugetDependency>> _dependencyCache = new();
-    private static readonly ConcurrentDictionary<string, PortableExecutableReference[]> _referenceCache = new();
+
+    // in a class of its own: a runtime may load the types of all fields of a class as soon as the class is named,
+    // and AddPlayzor names this one also in an app that does not have roslyn in the browser
+    private static class References
+    {
+        internal static readonly ConcurrentDictionary<string, PortableExecutableReference[]> Cache = new();
+    }
 
     public NugetReferenceService(IPlayzorApi api, MudExFileService fileService)
     {
@@ -55,12 +61,12 @@ public class NugetReferenceService
         var packageList = packages.Where(p => CoreConstants.DefaultPackages.All(dp => dp.Id != p.Id)).ToList();
         var cacheKey = string.Join("|", packageList.Select(p => $"{p.Id}.{p.Version}").OrderBy(x => x));
 
-        if (_referenceCache.TryGetValue(cacheKey, out var cached))
+        if (References.Cache.TryGetValue(cacheKey, out var cached))
             return cached;
 
         var assemblies = await GetAssemblyStreamsAsync(packageList, updateStatusFunc);
         var references = assemblies.Select(info => MetadataReference.CreateFromStream(info.Stream)).ToArray();
-        _referenceCache.TryAdd(cacheKey, references);
+        References.Cache.TryAdd(cacheKey, references);
         return references;
     }
 

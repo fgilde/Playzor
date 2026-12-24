@@ -8,8 +8,12 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection;
+using Playzor.Blazor.Editor;
+using Playzor.Blazor.Editor.Services;
 using MudBlazor;
 using NUnit.Framework;
 using Playzor.Blazor.Editor.Components;
@@ -176,40 +180,51 @@ public class EditorWithoutRoslynTests
         }
     }
 
-    /// <summary>Made by the compiler of the browser only, which has roslyn: the editor names them, and nothing but that compiler looks into them.</summary>
-    private static readonly Type[] OfTheBrowserCompiler = [typeof(CompilationService), typeof(NugetReferenceService)];
+    /// <summary>Every type <c>AddPlayzor</c> registers, as a service or as what makes it, with NuGet and without.</summary>
+    private static IEnumerable<Type> NamedByAddPlayzor() => new[] { true, false }
+        .SelectMany(nuGet => new ServiceCollection().AddPlayzor().ConfigurePlayzorCompiler(o => o.NuGetEnabled = nuGet))
+        .SelectMany(d => new[] { d.ServiceType, d.ImplementationType, d.ImplementationInstance?.GetType() })
+        .Where(type => type != null);
 
     [Test]
     public void No_field_of_the_diagnostic_is_a_roslyn_type()
     {
-        // a runtime may load the assembly of a field's type, and of what a type derives from, together with the type
-        // itself, also when nothing reads the field: so none of what the editor uses when the host compiles has one
+        // mono loads the types of all fields of a class, static ones too, and what the class derives from, as soon
+        // as the class is named: by typeof, as a generic argument, in a registration. Nobody has to make an object
+        // or read the field. So no type that the editor or AddPlayzor names may have a field of a compiler's type.
+        // What is nested in such a type loads when it is used, and not before: there such a field may live
         var named = NamedByTheEditor().ToList();
+        var registered = NamedByAddPlayzor().ToList();
         Assert.That(named, Is.SupersetOf(new[] { typeof(CompilationDiagnostic), typeof(CompileResult), typeof(CodeFile), typeof(CompileToAssemblyResult), typeof(CoreConstants) }));
+        Assert.That(registered, Is.SupersetOf(new[] { typeof(NugetReferenceService), typeof(CompilationService), typeof(NuGetPackageSearcher), typeof(PlayzorLocalizer), typeof(PlayzorCompilerOptions) }));
         Assert.That(typeof(CompilationDiagnostic).GetFields(Hidden).Select(f => f.FieldType), Has.Member(typeof(CompilationDiagnosticLevel)), "the level is what is stored");
 
         var found = new List<string>();
-        foreach (var type in named)
+        foreach (var type in named.Concat(registered).Distinct())
         {
             found.AddRange(Parents(type).Where(OfACompiler).Select(parent => $"{type.Name} is a {parent}"));
-            if (OfTheBrowserCompiler.Contains(type)) continue;
 
-            foreach (var holder in WithNested(type))
+            foreach (var holder in Parents(type).Prepend(type).Where(t => !t.IsInterface))
             foreach (var field in holder.GetFields(Hidden | BindingFlags.Public | BindingFlags.DeclaredOnly))
-            {
-                // the type of a field comes with what it is made of and what it derives from
-                var mentioned = Mentioned(field.FieldType).ToList();
-                found.AddRange(mentioned.Concat(mentioned.SelectMany(Parents)).Where(OfACompiler).Select(t => $"{holder.Name}.{field.Name} needs {t}"));
-            }
+                found.AddRange(Needed(field.FieldType).Where(OfACompiler).Select(t => $"{holder.Name}.{field.Name} needs {t}"));
         }
 
-        Assert.That(found, Is.Empty);
+        Assert.That(found.Distinct(), Is.Empty);
 
         static bool OfACompiler(Type type) => IsCompiler(type.Assembly.GetName().Name);
         static IEnumerable<Type> Parents(Type type) => type.GetInterfaces().Concat(type.BaseType is { } parent ? Parents(parent).Prepend(parent) : []);
-        static IEnumerable<Type> WithNested(Type type) => type.GetNestedTypes(Hidden | BindingFlags.Public).SelectMany(WithNested).Prepend(type);
-        static IEnumerable<Type> Mentioned(Type type) =>
-            type.HasElementType ? Mentioned(type.GetElementType()) : type.GetGenericArguments().SelectMany(Mentioned).Prepend(type);
+
+        // the type of a field comes with what it is made of and what it derives from, a struct of Playzor also with its own fields
+        static IEnumerable<Type> Needed(Type type)
+        {
+            if (type.HasElementType)
+                return Needed(type.GetElementType());
+
+            var own = type.IsValueType && type.Assembly.GetName().Name.StartsWith("Playzor")
+                ? type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).SelectMany(f => Needed(f.FieldType))
+                : [];
+            return type.GetGenericArguments().SelectMany(Needed).Concat(Parents(type)).Concat(own).Prepend(type);
+        }
     }
 
     [TestCase(DiagnosticSeverity.Hidden)]
@@ -328,16 +343,81 @@ public class EditorWithoutRoslynTests
     public void What_is_no_diagnostic_is_refused(string json) =>
         Assert.That(() => JsonSerializer.Deserialize<CompilationDiagnostic>(json), Throws.InstanceOf<JsonException>());
 
-    [Test]
-    public void The_names_follow_the_options_and_the_numbers_stay()
+    private static JsonSerializerOptions Options(string name) => name switch
     {
-        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseUpper, Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
-        var diagnostic = new CompilationDiagnostic { Code = "E1", Level = CompilationDiagnosticLevel.Error, Kind = CompilationDiagnosticKind.Razor };
+        "default" => JsonSerializerOptions.Default,
+        "web" => JsonSerializerOptions.Web,
+        "names" => new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } },
+        "camelNames" => new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) } },
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    private static readonly string[] AllOptions = ["default", "web", "names", "camelNames"];
+
+    // the texts are those the type wrote before it had a level and a converter (1488f3e, taken from a run of it);
+    // # is the severity, in the order of the levels
+    [TestCase("default", """{"Code":"E1","Severity":#,"Description":"d","Line":4,"File":"a.cs","Kind":1}""", "Level", "0", "1", "2", "3")]
+    [TestCase("web", """{"code":"E1","severity":#,"description":"d","line":4,"file":"a.cs","kind":1}""", "level", "0", "1", "2", "3")]
+    [TestCase("names", """{"Code":"E1","Severity":#,"Description":"d","Line":4,"File":"a.cs","Kind":"Razor"}""", "Level", "\"Hidden\"", "\"Info\"", "\"Warning\"", "\"Error\"")]
+    [TestCase("camelNames", """{"code":"E1","severity":#,"description":"d","line":4,"file":"a.cs","kind":"razor"}""", "level", "\"hidden\"", "\"info\"", "\"warning\"", "\"error\"")]
+    public void A_diagnostic_is_written_as_before_and_with_its_level(string options, string before, string levelName, params string[] severities)
+    {
+        foreach (var level in Enum.GetValues<CompilationDiagnosticLevel>())
+        {
+            var diagnostic = new CompilationDiagnostic { Code = "E1", Level = level, Description = "d", Line = 4, File = "a.cs", Kind = CompilationDiagnosticKind.Razor };
+            var old = before.Replace("#", severities[(int)level]);
+            var added = $",\"{levelName}\":{severities[(int)level]}";
+
+            var json = JsonSerializer.Serialize(diagnostic, Options(options));
+
+            Assert.That(json, Does.Contain(added), "the level, as these options write an enum");
+            Assert.That(json.Replace(added, ""), Is.EqualTo(old), "and all the rest as it was");
+
+            // the two ends may be of different versions and have different options
+            foreach (var reader in AllOptions)
+            {
+                Assert.That(JsonSerializer.Deserialize<CompilationDiagnostic>(json, Options(reader)), Is.EqualTo(diagnostic), $"{level} of now, read with {reader}");
+                Assert.That(JsonSerializer.Deserialize<CompilationDiagnostic>(old, Options(reader)), Is.EqualTo(diagnostic), $"{level} of before, read with {reader}");
+            }
+        }
+    }
+
+    [TestCase("default", """{"Assembly":"AQ==","Diagnostics":[{"Code":"W1","Severity":2,"Description":null,"Line":null,"File":null,"Kind":0}],"Succeeded":true}""", ""","Level":2""")]
+    [TestCase("web", """{"assembly":"AQ==","diagnostics":[{"code":"W1","severity":2,"description":null,"line":null,"file":null,"kind":0}],"succeeded":true}""", ""","level":2""")]
+    [TestCase("names", """{"Assembly":"AQ==","Diagnostics":[{"Code":"W1","Severity":"Warning","Description":null,"Line":null,"File":null,"Kind":"CSharp"}],"Succeeded":true}""", ",\"Level\":\"Warning\"")]
+    [TestCase("camelNames", """{"assembly":"AQ==","diagnostics":[{"code":"W1","severity":"warning","description":null,"line":null,"file":null,"kind":"cSharp"}],"succeeded":true}""", ",\"level\":\"warning\"")]
+    public void A_result_is_written_as_before_and_with_the_level(string options, string before, string added)
+    {
+        var result = new CompileResult([1], [new() { Code = "W1", Level = CompilationDiagnosticLevel.Warning }]);
+
+        var json = JsonSerializer.Serialize(result, Options(options));
+
+        Assert.That(json, Does.Contain(added));
+        Assert.That(json.Replace(added, ""), Is.EqualTo(before));
+        foreach (var text in new[] { json, before })
+        {
+            var read = JsonSerializer.Deserialize<CompileResult>(text, Options(options));
+            Assert.That(read.Assembly, Is.EqualTo(result.Assembly));
+            Assert.That(read.Diagnostics, Is.EqualTo(result.Diagnostics));
+            Assert.That(read.Succeeded, Is.True);
+        }
+    }
+
+    [Test]
+    public void The_names_of_an_enum_follow_the_options_also_when_read()
+    {
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseUpper, Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseUpper) } };
+        var diagnostic = new CompilationDiagnostic { Code = "E1", Level = CompilationDiagnosticLevel.Error, Kind = CompilationDiagnosticKind.CSharp };
 
         var json = JsonSerializer.Serialize(diagnostic, options);
 
-        Assert.That(json, Is.EqualTo("""{"CODE":"E1","SEVERITY":3,"LEVEL":3,"DESCRIPTION":null,"LINE":null,"FILE":null,"KIND":1}"""));
+        Assert.That(json, Is.EqualTo("""{"CODE":"E1","SEVERITY":"ERROR","LEVEL":"ERROR","DESCRIPTION":null,"LINE":null,"FILE":null,"KIND":"C_SHARP"}"""));
         Assert.That(JsonSerializer.Deserialize<CompilationDiagnostic>(json, options), Is.EqualTo(diagnostic));
+
+        // a number is read also where the options want names only: the other end may write numbers
+        var namesOnly = new JsonSerializerOptions { Converters = { new JsonStringEnumConverter(null, allowIntegerValues: false) } };
+        Assert.That(() => JsonSerializer.Deserialize<CompilationDiagnosticLevel>("3", namesOnly), Throws.InstanceOf<JsonException>(), "these options alone refuse it");
+        Assert.That(JsonSerializer.Deserialize<CompilationDiagnostic>("""{"Code":"E1","Severity":3,"Kind":0}""", namesOnly), Is.EqualTo(diagnostic));
         Assert.That(JsonSerializer.Deserialize<List<CompilationDiagnostic>>("[null]"), Is.EqualTo(new CompilationDiagnostic[] { null }));
     }
 }

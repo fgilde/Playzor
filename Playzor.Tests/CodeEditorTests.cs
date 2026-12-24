@@ -12,6 +12,11 @@ namespace Playzor.Tests;
 [TestFixture]
 public class CodeEditorTests
 {
+    [Test]
+    public void An_editor_that_could_not_start_is_disposed_without_a_second_error() =>
+        // without a synchronous script runtime the start throws; the renderer disposes the component all the same
+        Assert.That(() => new CodeEditor().Dispose(), Throws.Nothing);
+
     [TestCase(CodeFileType.Text, "@code\n{", "@code\n{", "plaintext")]
     [TestCase(CodeFileType.Text, null, "", "plaintext")]
     [TestCase(CodeFileType.CSharp, "class A;", "class A;", "csharp")]

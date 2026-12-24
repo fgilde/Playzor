@@ -57,7 +57,7 @@ public partial class CodeEditor : IDisposable
 
     public void Dispose()
     {
-        JsRuntime.InvokeVoid(PlayzorJs.Editor.Dispose, Id);
+        JsRuntime?.InvokeVoid(PlayzorJs.Editor.Dispose, Id); // none when the start failed for lack of one
     }
 
     internal void Focus()

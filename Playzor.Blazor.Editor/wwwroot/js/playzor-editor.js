@@ -79,8 +79,8 @@ function registerLangugageProvider(language) {
 }
 
 function onKeyDown(e) {
-    // the command key of a mac saves as ctrl does elsewhere
-    if ((e.ctrlKey || e.metaKey) && e.keyCode === 83) {
+    // the command key of a mac saves as ctrl does elsewhere; with shift or alt it is the browser's
+    if ((e.ctrlKey || (e.metaKey && !e.shiftKey && !e.altKey)) && e.keyCode === 83) {
         e.preventDefault();
 
         if (_dotNetInstance && _dotNetInstance.invokeMethodAsync) {
