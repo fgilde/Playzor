@@ -55,6 +55,8 @@
                 ".js" => "javascript",
                 ".md" => "markdown",
                 ".yml" or ".yaml" => "yaml",
+                ".html" => "html",
+                ".svg" or ".xml" => "xml",
                 _ => "plaintext"
             };
         }

@@ -90,6 +90,20 @@ public class CodeFilesHelperTests
     public void GetEditorLanguage_FollowsThePath(string path, string expected) =>
         Assert.That(CodeFilesHelper.GetEditorLanguage(path), Is.EqualTo(expected));
 
+    [TestCase("a.html", "html")]
+    [TestCase("a.svg", "xml")]
+    [TestCase("a.xml", "xml")]
+    [TestCase("wwwroot/my-pages/Index.HTML", "html")]
+    public void Markup_files_are_text(string path, string language)
+    {
+        Assert.That(new Playzor.Core.CodeFile { Path = path }.Type, Is.EqualTo(Playzor.Core.CodeFileType.Text));
+        Assert.That(CodeFilesHelper.GetEditorLanguage(path), Is.EqualTo(language));
+        Assert.That(CodeFilesHelper.IsUploadable(path), Is.True);
+        Assert.That(CodeFilesHelper.NormalizeCodeFilePath(path, out var error), Is.EqualTo(path));
+        Assert.That(error, Is.Null);
+        Assert.That(Playzor.Core.CodeFile.Create(path).Content, Is.Empty);
+    }
+
     [Test]
     public void ValidateCodeFilesForSnippetCreation_AcceptsTextFiles()
     {

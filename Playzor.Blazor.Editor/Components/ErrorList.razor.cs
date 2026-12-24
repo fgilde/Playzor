@@ -6,7 +6,6 @@
     using System.Threading.Tasks;
     using Playzor.Core;
     using Microsoft.AspNetCore.Components;
-    using Microsoft.CodeAnalysis;
     using Microsoft.JSInterop;
     using Playzor.Blazor.Editor.Services;
 
@@ -14,7 +13,9 @@
     {
         [Inject] private IJSRuntime JsRuntime { get; set; }
 
-        [Inject] private PlayzorLocalizer L { get; set; }
+        [Inject] private IServiceProvider Services { get; set; }
+
+        private PlayzorLocalizer L { get; set; }
 
         [Parameter]
         public IReadOnlyCollection<CompilationDiagnostic> Diagnostics { get; set; } = Array.Empty<CompilationDiagnostic>();
@@ -24,12 +25,15 @@
 
         private HashSet<string> _levels = new() { "error", "warning" };
 
-        private int ErrorCount => Diagnostics?.Count(d => d.Severity == DiagnosticSeverity.Error) ?? 0;
+        private int ErrorCount => Diagnostics?.Count(d => d.Level == CompilationDiagnosticLevel.Error) ?? 0;
 
-        private int WarningCount => Diagnostics?.Count(d => d.Severity == DiagnosticSeverity.Warning) ?? 0;
+        private int WarningCount => Diagnostics?.Count(d => d.Level == CompilationDiagnosticLevel.Warning) ?? 0;
 
         private IEnumerable<CompilationDiagnostic> Filtered => (Diagnostics ?? Array.Empty<CompilationDiagnostic>())
-            .Where(d => _levels.Contains(d.Severity == DiagnosticSeverity.Error ? "error" : "warning"));
+            .Where(d => _levels.Contains(d.Level == CompilationDiagnosticLevel.Error ? "error" : "warning"));
+
+        /// <inheritdoc />
+        protected override void OnInitialized() => L = PlayzorServices.Get<PlayzorLocalizer>(Services);
 
         private static string Location(CompilationDiagnostic diagnostic)
         {
@@ -45,7 +49,7 @@
         private async Task CopyAsync()
         {
             var text = string.Join(Environment.NewLine, Filtered.Select(d =>
-                $"{d.Severity} {d.Code}: {d.Description} ({Location(d)})"));
+                $"{d.Level} {d.Code}: {d.Description} ({Location(d)})"));
             await JsRuntime.InvokeVoidAsync("navigator.clipboard.writeText", text);
         }
     }

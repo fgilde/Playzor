@@ -30,6 +30,11 @@ public static class PlayzorServiceCollectionExtensions
     /// by the host for the NuGet packages. The compiler loads the assemblies of the app from its base uri,
     /// whatever address that client has; see <see cref="ConfigurePlayzorCompiler"/>.
     /// </para>
+    /// <para>
+    /// A host that cannot call this at its start, because the editor comes with a lazily loaded assembly, may leave
+    /// it out: the components then make these services themselves, once for every scope of the host and without
+    /// NuGet (no packages button, no packages panel). What the host did register is taken.
+    /// </para>
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configureApi">

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
+using Playzor.Blazor.Editor.Services;
 using Playzor.Core;
 
 namespace Playzor.Blazor.Editor.Components;
@@ -14,7 +15,10 @@ public partial class CodeEditor : IDisposable
     private bool hasThemeChanged;
     private bool hasLanguageChanged;
 
-    [Inject] public IJSInProcessRuntime JsRuntime { get; set; }
+    [Inject] private IServiceProvider Services { get; set; }
+
+    /// <summary>The script runtime of the app; a host that did not call <c>AddPlayzor</c> has it all the same.</summary>
+    public IJSInProcessRuntime JsRuntime { get; set; }
 
     /// <summary>Unique DOM/editor instance id — one monaco instance per CodeEditor.</summary>
     [Parameter] public string Id { get; set; } = "user-code-editor";
@@ -47,6 +51,9 @@ public partial class CodeEditor : IDisposable
 
         return base.SetParametersAsync(parameters);
     }
+
+    /// <inheritdoc />
+    protected override void OnInitialized() => JsRuntime ??= PlayzorServices.Get<IJSInProcessRuntime>(Services);
 
     public void Dispose()
     {

@@ -1,4 +1,3 @@
-using Microsoft.CodeAnalysis;
 using Playzor.Core;
 
 namespace Playzor.Compiler;
@@ -9,5 +8,5 @@ namespace Playzor.Compiler;
 public sealed record CompileResult(byte[]? Assembly, IReadOnlyList<CompilationDiagnostic> Diagnostics)
 {
     /// <summary>No diagnostic is an error. <see cref="RazorCompiler"/> returns an assembly exactly when this is true.</summary>
-    public bool Succeeded => Diagnostics.All(d => d.Severity != DiagnosticSeverity.Error);
+    public bool Succeeded => Diagnostics.All(d => d.Level != CompilationDiagnosticLevel.Error);
 }

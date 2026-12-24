@@ -16,7 +16,8 @@ public partial class ConsolePanel : IDisposable
     private const string ScrollContainerId = "playzor-console-output-container";
 
     [Inject] public IJSRuntime JsRuntime { get; set; }
-    [Inject] private PlayzorLocalizer L { get; set; }
+    [Inject] private IServiceProvider Services { get; set; }
+    private PlayzorLocalizer L { get; set; }
 
     private readonly List<ConsoleEntry> _entries = new();
     private DotNetObjectReference<ConsolePanel> _ref;
@@ -42,6 +43,9 @@ public partial class ConsolePanel : IDisposable
         "warn" => "color: var(--mud-palette-warning);",
         _ => string.Empty,
     };
+
+    /// <inheritdoc />
+    protected override void OnInitialized() => L = PlayzorServices.Get<PlayzorLocalizer>(Services);
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

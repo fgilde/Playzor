@@ -1,7 +1,7 @@
-﻿using System.Text;
+﻿using System.Runtime.CompilerServices;
+using System.Text;
 using Blazored.LocalStorage;
 using Microsoft.AspNetCore.Components;
-using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
 using Microsoft.JSInterop;
@@ -39,13 +39,16 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private const int MaxPackagesInStatusBar = 4;
     private const int MaxSkippedFilesInMessage = 10;
 
-    [Inject] private IJSInProcessRuntime JsRuntime { get; set; }
-    [Inject] private ILocalStorageService Storage { get; set; }
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
     [Inject] private MudExFileService FileService { get; set; }
-    [Inject] private PlayzorLocalizer PlayzorLocalizer { get; set; }
     [Inject] private IServiceProvider Services { get; set; }
+
+    // of AddPlayzor, which a host with the editor in a lazily loaded assembly cannot call: not injected, but taken
+    // when the editor starts, see PlayzorServices
+    private IJSInProcessRuntime JsRuntime { get; set; }
+    private ILocalStorageService Storage { get; set; }
+    private PlayzorLocalizer PlayzorLocalizer { get; set; }
 
     #region Parameters
 
@@ -191,7 +194,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// layout that cannot be read or has no main tab is not used. A panel the user closed stays closed (the panels
     /// menu and <see cref="ResetLayoutAsync"/> bring it back; without the panels and the layout button in
     /// <see cref="ToolButtons"/> such a layout is not kept); a panel in it that this editor does not show
-    /// (<see cref="Panels"/>) is left out.
+    /// (<see cref="Panels"/>) is left out. A session restored with <see cref="PersistState"/> brings its own layout,
+    /// which is used as it was stored, the tabs of its files included.
     /// </summary>
     [Parameter]
     public bool RememberLayout { get; set; }
@@ -386,7 +390,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <returns>
     /// False, and nothing changed: the editor holds a text other than <paramref name="expected"/> (somebody typed
     /// meanwhile), or the session was replaced or is being replaced (<see cref="SetFilesAsync"/>, an upload, a
-    /// sample), or the editor is disposed.
+    /// sample), or the editors cannot be read right now (their script did not answer), or the editor is disposed.
     /// </returns>
     public Task<bool> ApplyFileAsync(CodeFile file, string expected = null)
     {
@@ -525,14 +529,14 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <summary>How long the preview has to announce itself.</summary>
     internal TimeSpan PreviewLoadTime { get; set; } = TimeSpan.FromSeconds(4);
 
-    private CompilationService _compilationService;
     private NuGetPackageSearcher _packageSearch;
 
     /// <summary>
-    /// <see cref="PlayzorCompilerOptions.NuGetEnabled"/>, on without registered options. When off nothing is looked up
-    /// and the reference file is neither added nor read: one that the host hands in is a file like any other.
+    /// <see cref="PlayzorCompilerOptions.NuGetEnabled"/> of the host; off in a host that did not register Playzor.
+    /// When off nothing is looked up and the reference file is neither added nor read: one that the host hands in
+    /// is a file like any other.
     /// </summary>
-    private bool _nuGetEnabled = true;
+    private bool _nuGetEnabled;
 
     private string _mainFile = CoreConstants.MainComponentFilePath; // MainFile as the start found it
     private CodeFile _blankMain;
@@ -575,8 +579,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private string MobileEditorId => $"{Id}-mobile";
     private string EditorTheme => DarkMode ? "vs-dark" : "default";
     private string MainEditorPanelId => EditorPanelId(_mainFile);
-    private int ErrorsCount => Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
-    private int WarningsCount => Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Warning);
+    private int ErrorsCount => Diagnostics.Count(d => d.Level == CompilationDiagnosticLevel.Error);
+    private int WarningsCount => Diagnostics.Count(d => d.Level == CompilationDiagnosticLevel.Warning);
 
     private bool HasButton(PlayzorToolButtons button) => ToolButtons.HasFlag(button) && (_nuGetEnabled || button != PlayzorToolButtons.Packages);
     private bool HasPanel(PlayzorPanels panel) => Panels.HasFlag(panel) && (_nuGetEnabled || panel != PlayzorPanels.Packages);
@@ -638,9 +642,14 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         _lastFilesParameter = Files;
         if (!string.IsNullOrWhiteSpace(MainFile))
             _mainFile = MainFile;
-        _nuGetEnabled = Services.GetService<PlayzorCompilerOptions>()?.NuGetEnabled != false;
-        if (_nuGetEnabled) // now, the container may be gone when the start gets to its lookup
-            _packageSearch = Services.GetRequiredService<NuGetPackageSearcher>();
+
+        // all services now, as [Inject] had them: the container may be gone when the start gets to use them
+        JsRuntime = PlayzorServices.Get<IJSInProcessRuntime>(Services);
+        Storage = PlayzorServices.Get<ILocalStorageService>(Services);
+        PlayzorLocalizer = PlayzorServices.Get<PlayzorLocalizer>(Services);
+        _nuGetEnabled = PlayzorServices.Get<PlayzorCompilerOptions>(Services).NuGetEnabled;
+        if (_nuGetEnabled) // the package services only then
+            _packageSearch = PlayzorServices.Get<NuGetPackageSearcher>(Services);
 
         _keys = new PlayzorStorageKeys(StateKey ?? string.Empty);
         if (Culture != null)
@@ -1015,6 +1024,12 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         await FinishCompileAsync(compilationResult);
     }
 
+    /// <summary>
+    /// Compiles with roslyn, here in the browser. The only place that asks for the <see cref="CompilationService"/>,
+    /// and never part of another method: a host with a <see cref="CompileHandler"/> does not get here and so does
+    /// not need the roslyn assemblies in the browser.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task CompileInBrowserAsync()
     {
         CompileToAssemblyResult compilationResult = null;
@@ -1027,7 +1042,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                 Content = MainComponentCodePrefix + f.Content.Replace(MainComponentCodePrefix, "")
             }).ToList();
 
-            compilationResult = await (_compilationService ??= Services.GetRequiredService<CompilationService>()).CompileToAssemblyAsync(
+            compilationResult = await PlayzorServices.Get<CompilationService>(Services).CompileToAssemblyAsync(
                 files,
                 _installedPackages,
                 UpdateLoaderTextAsync);
@@ -1059,7 +1074,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     }
 
     private static List<CompilationDiagnostic> Sorted(IEnumerable<CompilationDiagnostic> diagnostics)
-        => diagnostics.OrderByDescending(x => x.Severity).ThenBy(x => x.Code).ToList();
+        => diagnostics.OrderByDescending(x => x.Level).ThenBy(x => x.Code).ToList();
 
     private void ReportCompileFailure(Exception e)
     {
@@ -1102,8 +1117,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                     endLine = d.Line ?? 1,
                     endColumn = 0,
                     message = $"{d.Code}: {d.Description}",
-                    severity = d.Severity == DiagnosticSeverity.Error ? "error"
-                        : d.Severity == DiagnosticSeverity.Warning ? "warning" : "info",
+                    severity = d.Level == CompilationDiagnosticLevel.Error ? "error"
+                        : d.Level == CompilationDiagnosticLevel.Warning ? "warning" : "info",
                 }).ToArray()
                 : Array.Empty<object>();
 

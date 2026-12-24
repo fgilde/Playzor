@@ -14,7 +14,8 @@ public partial class FileTree
 {
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
-    [Inject] private PlayzorLocalizer L { get; set; }
+    [Inject] private IServiceProvider Services { get; set; }
+    private PlayzorLocalizer L { get; set; }
 
     [Parameter] public IEnumerable<CodeFile> Files { get; set; } = Array.Empty<CodeFile>();
     [Parameter] public string ActivePath { get; set; }
@@ -33,6 +34,9 @@ public partial class FileTree
 
     private IEnumerable<CodeFile> AvailableTemplates =>
         CodeFileTemplates.All().Where(t => Files.All(f => f.Path != t.Path));
+
+    /// <inheritdoc />
+    protected override void OnInitialized() => L = PlayzorServices.Get<PlayzorLocalizer>(Services);
 
     protected override void OnParametersSet()
     {

@@ -9,6 +9,7 @@ using System.Linq;
 using MudBlazor;
 using MudBlazor.Extensions.Helper;
 using Microsoft.JSInterop;
+using Playzor.Blazor.Editor.Services;
 
 
 namespace Playzor.Blazor.Editor.Components;
@@ -55,6 +56,9 @@ public partial class PackageReferences
 
     public NugetPackage[] SelectedPackages => _installed?.ToArray() ?? InstalledPackages ?? Array.Empty<NugetPackage>();
 
+    /// <inheritdoc />
+    protected override void OnInitialized() => _nuget = PlayzorServices.Get<NuGetPackageSearcher>(Services);
+
     protected override void OnParametersSet()
     {
         // only adopt a list the host actually replaced (loading a sample), never the array we
@@ -67,7 +71,8 @@ public partial class PackageReferences
     [Parameter]
     public bool InfiniteScroll { get; set; } = true;
 
-    [Inject] private NuGetPackageSearcher _nuget { get; set; }
+    [Inject] private IServiceProvider Services { get; set; }
+    private NuGetPackageSearcher _nuget { get; set; }
     [Inject] private IScrollManager _scroll { get; set; }
     [Inject] private IJSRuntime _js { get; set; }
     

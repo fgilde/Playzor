@@ -79,7 +79,8 @@ function registerLangugageProvider(language) {
 }
 
 function onKeyDown(e) {
-    if (e.ctrlKey && e.keyCode === 83) {
+    // the command key of a mac saves as ctrl does elsewhere
+    if ((e.ctrlKey || e.metaKey) && e.keyCode === 83) {
         e.preventDefault();
 
         if (_dotNetInstance && _dotNetInstance.invokeMethodAsync) {

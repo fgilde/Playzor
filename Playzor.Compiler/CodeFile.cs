@@ -21,7 +21,7 @@ namespace Playzor.Core
 
         /// <summary>Extensions of the text files that are edited but not compiled, compared without case.</summary>
         public static readonly IReadOnlySet<string> TextFileExtensions =
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".json", ".css", ".js", ".md", ".txt", ".yml", ".yaml" };
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".json", ".css", ".js", ".md", ".txt", ".yml", ".yaml", ".html", ".svg", ".xml" };
 
         private CodeFileType? type;
 

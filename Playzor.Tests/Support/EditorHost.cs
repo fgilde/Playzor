@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using MudBlazor;
+using MudBlazor.Extensions;
 using Playzor.Blazor.Editor;
 using Playzor.Blazor.Editor.Components;
 using Playzor.Blazor.Editor.Core;
@@ -80,17 +81,17 @@ internal sealed class EditorHost : IAsyncDisposable
     public string PreviewError => (string)typeof(PlayzorEditor).GetField("_previewError", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Editor);
 
     public static async Task<EditorHost> CreateAsync(Func<IReadOnlyList<CodeFile>, CancellationToken, Task<CompileResult>> handler,
-        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null, Breakpoint? page = null, bool wait = true, bool monacoIsLoaded = false, IPlayzorSnippetStore store = null, bool nuGet = true)
+        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null, Breakpoint? page = null, bool wait = true, bool monacoIsLoaded = false, IPlayzorSnippetStore store = null, bool nuGet = true, bool registered = true)
     {
         js ??= new ScriptRecorder();
         var services = new ServiceCollection()
             .AddLogging()
             .AddSingleton<IJSRuntime>(js)
-            .AddSingleton<NavigationManager, FixedNavigation>()
-            // the real compiler, on the assemblies of the disk
-            .AddSingleton(CompilationServiceTests.Service())
-            .AddSingleton(new HttpClient { BaseAddress = new Uri("https://localhost/") })
-            .AddPlayzor(configureMudEx: _ => { });
+            .AddSingleton<NavigationManager, FixedNavigation>();
+        if (registered)
+            Register(services);
+        else
+            services.AddMudServicesWithExtensions((MudBlazor.Extensions.Options.MudExConfiguration _) => { }); // a host with MudBlazor that knows nothing of Playzor
         if (!nuGet)
             services.ConfigurePlayzorCompiler(o => o.NuGetEnabled = false);
         if (api != null)
@@ -139,6 +140,28 @@ internal sealed class EditorHost : IAsyncDisposable
         // the markup hands the ids out; markers go to the editors that have one
         typeof(PlayzorEditor).GetMethod("EditorDomId", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(host.Editor, [CoreConstants.MainComponentFilePath]);
         return host;
+    }
+
+    /// <summary>What a host registers at its start. In a method of its own: a test without the compilers must not come by them.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void Register(IServiceCollection services) => services
+        // the real compiler, on the assemblies of the disk
+        .AddSingleton(CompilationServiceTests.Service())
+        .AddSingleton(new HttpClient { BaseAddress = new Uri("https://localhost/") })
+        .AddPlayzor(configureMudEx: _ => { });
+
+    /// <summary>Gives the dock of a wide screen a script that takes every call and answers nothing; the test renderer loads none.</summary>
+    public async Task<EditorHost> WithDockAsync()
+    {
+        (await FindAsync<MudBlazor.Extensions.Components.MudExDockLayout>())[0].JsReference = new SilentScript();
+        return this;
+    }
+
+    private sealed class SilentScript : IJSObjectReference
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args) => ValueTask.FromResult(default(TValue));
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object[] args) => InvokeAsync<TValue>(identifier, args);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     /// <summary>Another component next to the editor.</summary>
