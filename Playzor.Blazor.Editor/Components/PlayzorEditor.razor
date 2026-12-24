@@ -200,12 +200,14 @@
                 @ChildContent
 
                 @* editor items MUST stay last & append-only (tombstones keep positions stable):
-                   dockview adopts the nodes, positional re-diffing must never touch existing ones *@
+                   dockview adopts the nodes, positional re-diffing must never touch existing ones.
+                   The key keeps each item with its file: without it a tombstone shifts the items behind it by one, and the
+                   last tab closes in place of the one of the removed file *@
                 @foreach (var path in _openFiles)
                 {
                     @if (GetFile(path) is { } file)
                     {
-                        <MudExDockItem Id="@EditorPanelId(path)" Title="@FileTitle(path)" StackWith="@MainEditorPanelId" CanPopout="true" Renderer="DockRendererMode.Always">
+                        <MudExDockItem @key="path" Id="@EditorPanelId(path)" Title="@FileTitle(path)" StackWith="@MainEditorPanelId" CanPopout="true" Renderer="DockRendererMode.Always">
                             <CodeEditor Id="@EditorDomId(path)" Theme="@EditorTheme" Code="@(file.Content ?? string.Empty)" CodeIsStartOnly="true" CodeFileType="@file.Type"
                                         Language="@CodeFilesHelper.GetEditorLanguage(path)" />
                         </MudExDockItem>

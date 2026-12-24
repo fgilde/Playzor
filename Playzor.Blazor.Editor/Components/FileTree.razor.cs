@@ -91,8 +91,9 @@ public partial class FileTree
         return result;
     }
 
+    // the tree also reports a selection it was given; the active file is open
     private Task HandleSelected(string value)
-        => value != null ? OnOpen.InvokeAsync(value) : Task.CompletedTask;
+        => value != null && value != ActivePath ? OnOpen.InvokeAsync(value) : Task.CompletedTask;
 
     private async Task PromptCreate(string folderPrefix)
     {
