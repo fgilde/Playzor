@@ -42,13 +42,14 @@ public sealed class RazorCompiler
 
     /// <summary>Compiles the files of <paramref name="request"/>. What is wrong with them is in the diagnostics of the result.</summary>
     /// <remarks>
-    /// The work is CPU-bound and runs on the calling thread: a server calls this from <c>Task.Run</c> with its time limit as
-    /// <paramref name="ct"/>. Source that is nested too deeply is the error <c>PLZ0001</c> where razor or Roslyn notice it in time;
-    /// where they do not, the stack overflows and ends the process, so a server compiles foreign code in a process of its own.
+    /// The work is CPU-bound. The compiler starts no thread of its own and keeps the calling one busy, Roslyn also uses the
+    /// thread pool: a server calls this from <c>Task.Run</c> with its time limit as <paramref name="ct"/>.
+    /// Source that is nested too deeply is the error <c>PLZ0001</c> where razor or Roslyn notice it in time; where they do not,
+    /// the stack overflows and ends the process, so a server compiles foreign code in a process of its own.
     /// </remarks>
     /// <exception cref="ArgumentNullException">The request or its files are null.</exception>
     /// <exception cref="ArgumentException">
-    /// Two files have the same path, a path contains a control character, a line break or a double quote,
+    /// A file or its path is null, two files have the same path, a path contains a control character, a line break or a double quote,
     /// or a part of the root namespace is a C# keyword.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
@@ -63,21 +64,29 @@ public sealed class RazorCompiler
         var references = await _references.GetReferencesAsync(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 
+        var stage = CompilationDiagnosticKind.Razor;
         try
         {
-            return Compile(request, files, references, ct);
+            return Compile(request, files, references, ref stage, ct);
         }
-        catch (InsufficientExecutionStackException)
+        catch (Exception e) when (IsNestedTooDeeply(e))
         {
             return (new CompileResult(null, [new CompilationDiagnostic
             {
-                Kind = CompilationDiagnosticKind.Razor,
+                Kind = stage,
                 Code = NestedTooDeeplyCode,
                 Severity = DiagnosticSeverity.Error,
                 Description = "The source is nested too deeply to be compiled.",
             }]), null);
         }
     }
+
+    /// <summary>Razor or Roslyn stopped because the stack ran short; what Roslyn does in parallel arrives as an aggregate.</summary>
+    internal static bool IsNestedTooDeeply(Exception exception) =>
+        exception is InsufficientExecutionStackException
+        || exception is AggregateException aggregate
+            && aggregate.Flatten().InnerExceptions is { Count: > 0 } inner
+            && inner.All(e => e is InsufficientExecutionStackException);
 
     /// <summary>Refuses what no compile can work with; returns the files with their normalised paths.</summary>
     private static List<SourceFile> CheckRequest(CompileRequest request)
@@ -88,6 +97,12 @@ public sealed class RazorCompiler
         // KeywordNamespacePass must only ever meet keywords that come from folders
         if (request.RootNamespace?.Split('.').FirstOrDefault(IsKeyword) is { } keyword)
             throw new ArgumentException($"The root namespace '{request.RootNamespace}' contains the C# keyword '{keyword}'.", nameof(request));
+
+        for (var i = 0; i < request.Files.Count; i++)
+        {
+            if (request.Files[i]?.Path is null)
+                throw new ArgumentException($"Files[{i}] is null or has no path.", nameof(request));
+        }
 
         var files = request.Files.Select(f => new SourceFile(NormalizePath(f.Path), f)).ToList();
         var paths = new HashSet<string>();
@@ -110,8 +125,13 @@ public sealed class RazorCompiler
 
     private static bool IsKeyword(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None;
 
+    /// <summary>The run itself. <paramref name="stage"/> is the compiler at work, also after an exception.</summary>
     private static (CompileResult Result, CSharpCompilation? Compilation) Compile(
-        CompileRequest request, List<SourceFile> files, IReadOnlyList<MetadataReference> references, CancellationToken ct)
+        CompileRequest request,
+        List<SourceFile> files,
+        IReadOnlyList<MetadataReference> references,
+        ref CompilationDiagnosticKind stage,
+        CancellationToken ct)
     {
         var imports = files.Where(f => f.IsImport).ToList();
         var components = files.Where(f => f.File.Type == CodeFileType.Razor && !f.IsImport).ToList();
@@ -122,6 +142,7 @@ public sealed class RazorCompiler
 
         var sources = new SourceMap(files, request.AddUiProviders);
 
+        stage = CompilationDiagnosticKind.CSharp;
         var baseCompilation = CSharpCompilation.Create(
             request.AssemblyName,
             files.Where(f => f.File.Type == CodeFileType.CSharp).Select(f => Parse(f.File.Content ?? string.Empty, f.Path, ct)),
@@ -130,12 +151,12 @@ public sealed class RazorCompiler
 
         // First pass: only the declarations and no references, so the components can find each other. This mirrors what the build does.
         var declarationEngine = CreateEngine(request, fileSystem, defaultImports, []);
-        var (declarations, diagnostics) = Generate(baseCompilation, items, declarationEngine.ProcessDeclarationOnly, sources, ct);
+        var (declarations, diagnostics) = Generate(baseCompilation, items, declarationEngine.ProcessDeclarationOnly, sources, ref stage, ct);
         if (HasErrors(diagnostics))
             return (new CompileResult(null, diagnostics), null);
 
         var engine = CreateEngine(request, fileSystem, defaultImports, [.. references, declarations.ToMetadataReference()]);
-        (var compilation, diagnostics) = Generate(baseCompilation, items, engine.Process, sources, ct);
+        (var compilation, diagnostics) = Generate(baseCompilation, items, engine.Process, sources, ref stage, ct);
         if (HasErrors(diagnostics))
             return (new CompileResult(null, diagnostics), compilation);
 
@@ -152,6 +173,7 @@ public sealed class RazorCompiler
         IReadOnlyList<RazorProjectItem> items,
         Func<RazorProjectItem, RazorCodeDocument> process,
         SourceMap sources,
+        ref CompilationDiagnosticKind stage,
         CancellationToken ct)
     {
         var trees = new List<SyntaxTree>(items.Count);
@@ -159,7 +181,9 @@ public sealed class RazorCompiler
         foreach (var item in items)
         {
             ct.ThrowIfCancellationRequested();
+            stage = CompilationDiagnosticKind.Razor;
             var document = process(item).GetCSharpDocument();
+            stage = CompilationDiagnosticKind.CSharp;
             trees.Add(Parse(document.GeneratedCode, item.RelativePhysicalPath, ct));
             razorDiagnostics.AddRange(document.Diagnostics.Select(d => sources.Map(d, item.RelativePhysicalPath)));
         }

@@ -23,6 +23,7 @@
   <ItemGroup>
     <!-- Playzor.Core aliases the defaults and still hands the roslyn compilation to its callers -->
     <InternalsVisibleTo Include="Playzor.Core" />
+    <InternalsVisibleTo Include="Playzor.Tests" />
     <None Include="..\.editorconfig" Link=".editorconfig" />
   </ItemGroup>
 
