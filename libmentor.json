@@ -20,12 +20,14 @@
     "Playzor.*/README.md"
   ],
   "sources": [
+    "Playzor.Compiler/**/*.cs",
     "Playzor.Core/**/*.cs",
     "Playzor.Blazor/**/*.cs",
     "Playzor.Blazor.Editor/**/*.cs",
     "Playzor.Server/**/*.cs"
   ],
   "packages": [
+    "Playzor.Compiler",
     "Playzor.Core",
     "Playzor.Blazor",
     "Playzor.Blazor.Editor",

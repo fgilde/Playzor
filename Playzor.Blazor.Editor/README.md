@@ -12,7 +12,7 @@ That is [Playzor.Blazor](https://www.nuget.org/packages/Playzor.Blazor).
 ```razor
 @using Playzor.Blazor.Editor.Components
 
-<PlayzorEditor Height="100%" DefaultSnippet="@("<h3>Hi</h3>")" />
+<PlayzorEditor Height="@("100%")" DefaultSnippet="@("<h3>Hi</h3>")" />
 ```
 
 ## Setup
@@ -41,7 +41,7 @@ Two more things are needed, and the editor tells you when one is missing:
 
 * **A package proxy.** nuget.org answers without CORS headers, so a `.nupkg` cannot be fetched from
   the browser. Add [Playzor.Server](https://www.nuget.org/packages/Playzor.Server) and
-  `app.MapPlayzorApi()`, or point the editor at a public playground:
+  `app.MapPlayzorApi()` (not needed [without NuGet](#without-nuget)), or point the editor at a public playground:
   `AddPlayzor(o => o.BaseAddress = PlayzorApiOptions.PlayzorNet)`. The editor does not wait for its
   package search: the files are there at once, and when the search fails or times out the editor says
   so and goes on with the packages as `__Packages.ref` names them. The packages panel shows when the search has ended; it stays empty while `__Packages.ref` cannot be read.
@@ -49,14 +49,24 @@ Two more things are needed, and the editor tells you when one is missing:
   [Playzor.UserComponents](https://www.nuget.org/packages/Playzor.UserComponents), follow its
   readme, then point `CompiledPreviewUrl` at that route.
 
+### Without `AddPlayzor`
+
+A host that cannot call `AddPlayzor` at its start, because the editor comes with a lazily loaded assembly, may leave it
+out. The editor and its components then make their services themselves, without NuGet. MudBlazor and
+MudBlazor.Extensions still have to be registered (`AddMudServicesWithExtensions()`), and the scripts and the stylesheet
+above are needed as always. Do not call `ConfigurePlayzorCompiler` without `AddPlayzor`: the editor would mix your
+options with its own (your `FrameworkBaseAddress` and reference roots are not used by its compiler), and unless you
+turned NuGet off it fails at the start.
+
 ## Content
 
 | Parameter | Default | Description |
 |---|---|---|
 | `Files` | – | Files to edit. A new collection replaces the whole session |
+| `MainFile` | `__Main.razor` | File whose tab is always open and that cannot be renamed or deleted. Read once at the start. With another value no `__Main.razor` is added, and no file is made until something is typed. The compiler in the browser only knows `__Main.razor`; another main file is for `CompileHandler` |
 | `FilesChanged` | – | Raised after edits, with the editor content pulled in |
-| `OnFileSaved` | – | Raised with every file that is new or changed when the editor saves its state (run, add, rename, open, close, upload). Files you set count as saved. One call at a time. A handler that throws gets the file again with the next save |
-| `OnFileDeleted` | – | Raised with the path of a file that was deleted or renamed |
+| `OnFileSaved` | – | Raised with every file that is new or changed when the editor saves its state (run, add, rename, open, close, upload). Files you set count as saved. One call at a time. A handler that throws gets the file again with the next save. Use it to store files: `FilesChanged` hands over every file each time and cannot say what was deleted |
+| `OnFileDeleted` | – | Raised with the path of a file that was deleted or renamed, which `FilesChanged` does not tell. A handler that throws is asked again with the next save |
 | `DefaultSnippet` | MudEx sample | Content of the main file for a fresh session |
 | `DefaultPackages` | MudBlazor + MudEx | Packages a fresh session starts with |
 | `PersistState` | `true` | Keeps files, tabs and layout in local storage |
@@ -78,6 +88,103 @@ successful. Blazor swallows a cancelled handler of a component before the editor
 catch (OperationCanceledException e) { throw new TimeoutException("The draft was not stored.", e); }
 ```
 
+## Other files
+
+Next to razor and c# the editor holds text files: `.json`, `.css`, `.js`, `.md`, `.txt`, `.yml`, `.yaml`, `.html`, `.svg`,
+`.xml` and `Dockerfile`, each highlighted as its language (`.txt` as plain text). They can be created, uploaded and
+downloaded like the others. The compiler ignores them; a `CompileHandler` gets them.
+
+## Changing single files from outside
+
+`ApplyFileAsync(file, expected)` shows a text that comes from elsewhere, for example what a colleague stored. An open
+editor keeps caret, scroll position and undo history, the file counts as stored (no `OnFileSaved`, no `FilesChanged`),
+and a new file is added without a tab. `RemoveFileAsync(path, expected)` takes a file out the same way, without
+`OnFileDeleted`; the tab of `MainFile` stays, empty. Local storage follows with the next save.
+
+Pass as `expected` the text you think the editor holds, so that text typed meanwhile is kept. Without it the change
+applies whatever was typed. Both answer `false`, and change nothing, when
+
+* the editor holds another text than `expected` (compared by `CodeFilesHelper.IsSameText`, which ignores a byte order
+  mark, line ends and the line break between `@code` and its brace),
+* the session was or is being replaced (`SetFilesAsync`, an upload, a sample),
+* the editors cannot be read right now, or the editor is disposed.
+
+An open packages panel does not read an applied `__Packages.ref`: the next install there overwrites it.
+
+## Compiling on the host
+
+With `CompileHandler` your code compiles, typically on a server with
+[Playzor.Compiler](https://www.nuget.org/packages/Playzor.Compiler). Run hands it every file of the session as it is
+(no `@page` line is added to the main file), shows the diagnostics and, when the result succeeded, loads
+`CompiledPreviewUrl` into the preview. A newer run cancels the token of the one before.
+
+```razor
+@using System.Net.Http.Json
+@using Playzor.Blazor.Editor.Components
+@using Playzor.Compiler
+@using Playzor.Core
+@inject HttpClient Http
+
+<PlayzorEditor Height="@("100%")"
+               CompileHandler="CompileAsync"
+               CompiledPreviewUrl="https://preview.example.com/my-app" />
+
+@code {
+    private async Task<CompileResult> CompileAsync(IReadOnlyList<CodeFile> files, CancellationToken ct)
+    {
+        using var response = await Http.PostAsJsonAsync("api/compile", files, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<CompileResult>(ct);
+    }
+}
+```
+
+What is different in this mode:
+
+* The assembly of the result is not handed to the preview. The page at `CompiledPreviewUrl` has to get it from your side.
+* The editor does not check whether the preview page announced itself.
+* The console panel and the live theme switch reach a preview on the same origin only.
+* The address gets `dark=true` or `light=true` and a cache buster `_cb`, and `packages` unless NuGet is off. A relative
+  address resolves against the base href of the page.
+* `OnCompiled` gets a result without a `Compilation`.
+
+The browser needs no compiler then: a lazily loading host may leave out `Microsoft.CodeAnalysis*`,
+`Microsoft.AspNetCore.Razor*` and `Microsoft.AspNetCore.Mvc.Razor*` (not `Playzor.Compiler` and `Playzor.Core`).
+Compiling in the browser, and reading `CompilationDiagnostic.Severity` anywhere, needs them; use `Level`.
+
+## Without NuGet
+
+```csharp
+builder.Services.AddPlayzor().ConfigurePlayzorCompiler(o => o.NuGetEnabled = false);
+```
+
+No package is searched or downloaded, the packages button and panel are gone and no `__Packages.ref` is written. A
+session that was stored while NuGet was on brings its `__Packages.ref` back as an ordinary file.
+
+## Compiling against the host's assemblies
+
+```csharp
+builder.Services.AddPlayzor().ConfigurePlayzorCompiler(o =>
+{
+    o.AdditionalReferenceRoots.Add(typeof(MyComponent).Assembly);   // and everything it references
+    o.FrameworkBaseAddress = "https://cdn.example.com/my-app/";    // only when not the app's own base address
+});
+```
+
+The code still needs an `@using` for your namespaces, and the preview has to have the assemblies to run it.
+
+The compiler in the browser loads plain dlls from `_framework/` below `FrameworkBaseAddress`, so the host project needs:
+
+```xml
+<PropertyGroup>
+  <WasmEnableWebcil>false</WasmEnableWebcil>
+  <WasmFingerprintAssets>false</WasmFingerprintAssets>
+</PropertyGroup>
+```
+
+`AddPlayzor` takes the address from `NavigationManager.BaseUri`, which fits WebAssembly. A server that uses
+`CompilationService` itself sets `FrameworkBaseAddress`.
+
 ## Tool bar and panels
 
 | Parameter | Default | Description |
@@ -95,7 +202,8 @@ catch (OperationCanceledException e) { throw new TimeoutException("The draft was
 `Save`, `Embed`, `Samples` and `Theme` need someone to answer: their button appears once the
 matching event (`OnSaveRequested`, `OnEmbedRequested`, `OnSampleSelected` + `Samples`,
 `DarkModeChanged`) is wired — or, for save and samples, once an `IPlayzorSnippetStore` is
-registered. `ToolButtons="PlayzorToolButtons.Standalone"` gives you everything that works alone.
+registered. Ctrl+S, on a Mac also Cmd+S, saves and runs (Cmd+Shift+S and Cmd+Alt+S stay the browser's).
+`ToolButtons="PlayzorToolButtons.Standalone"` gives you everything that works alone.
 
 ```razor
 <PlayzorEditor ToolButtons="PlayzorToolButtons.Standalone | PlayzorToolButtons.Theme"
@@ -120,13 +228,20 @@ registered. `ToolButtons="PlayzorToolButtons.Standalone"` gives you everything t
 |---|---|---|
 | `PreviewUrl` | `/user-page` | Page shown before anything was compiled |
 | `CompiledPreviewUrl` | `/__main` | Route of the compiled component |
+| `CompileHandler` | – | Compiles instead of the browser, see [Compiling on the host](#compiling-on-the-host) |
 | `PopoutUrl` | package page | Host page for popped out panels |
 | `AutoRun` | `false` | Compiles once as soon as the editor is up |
 | `DarkMode` / `DarkModeChanged` | `true` | Monaco theme; the app owns its own theme |
 | `Culture` | ui culture | Two letter culture of the editor ui (`en`, `de`) |
-| `InitialLayoutJson` | built in | dockview layout to start with |
+| `InitialLayoutJson` | built in | dockview layout to start with; overrides a stored one, unless `RememberLayout` is set |
+| `RememberLayout` | `false` | Keeps the layout in local storage, also without `PersistState` and with `Files` set, see below |
 | `Height` / `ToolBarHeight` / `StatusBarHeight` | `100%` / `48px` / `26px` | Sizes |
 | `OnCompiled` | – | Raised after every compilation with the result |
 
 Methods: `TriggerCompileAsync()`, `GetFiles()`, `SetFilesAsync(files)`, `OpenFileAsync(path)`,
-`ResetLayoutAsync()`, `ReloadPreview()`.
+`ResetLayoutAsync()`, `ReloadPreview()`, `ApplyFileAsync(file, expected)`, `RemoveFileAsync(path, expected)`.
+
+With `RememberLayout` the editor starts with the first of these that there is: the layout of a restored session
+(`PersistState`), the remembered one, `InitialLayoutJson`, the built in one. The remembered layout holds no tabs of
+files other than the main one, so sessions with other files can share it under one `StateKey`. "Save layout" in the
+layout menu is different: it stores the dock layout as it is, file paths included, also with `PersistState` off.

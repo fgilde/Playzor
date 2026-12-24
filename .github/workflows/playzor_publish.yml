@@ -57,7 +57,7 @@ jobs:
 
     - name: Pack
       run: |
-        for project in Playzor.UserComponents Playzor.Core Playzor.Blazor Playzor.Blazor.Editor Playzor.Server; do
+        for project in Playzor.UserComponents Playzor.Compiler Playzor.Core Playzor.Blazor Playzor.Blazor.Editor Playzor.Server; do
           dotnet pack "./$project/$project.csproj" \
             --configuration Release \
             -p:UseMudExSource=false \
@@ -90,7 +90,7 @@ jobs:
       shell: bash
       run: |
         # dependencies first, so a consumer never resolves a package whose dependency is missing
-        for project in Playzor.UserComponents Playzor.Core Playzor.Blazor Playzor.Blazor.Editor Playzor.Server; do
+        for project in Playzor.UserComponents Playzor.Compiler Playzor.Core Playzor.Blazor Playzor.Blazor.Editor Playzor.Server; do
           dotnet nuget push "${{ env.PACKAGE_OUTPUT }}/$project.${{ steps.version.outputs.value }}.nupkg" \
             --api-key "$NUGET_API_KEY" \
             --source https://api.nuget.org/v3/index.json \

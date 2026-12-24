@@ -4,7 +4,8 @@
 
 Compiles Blazor components in the browser. This is the engine under
 [Playzor.Blazor.Editor](https://www.nuget.org/packages/Playzor.Blazor.Editor) — use it directly
-when you want the compiler without the editor ui.
+when you want the compiler without the editor ui. For a server, or any .NET process that is not a browser, there is
+[Playzor.Compiler](https://www.nuget.org/packages/Playzor.Compiler).
 
 ```csharp
 var result = await compilationService.CompileToAssemblyAsync(codeFiles, packages, updateStatus);
@@ -16,12 +17,16 @@ if (result.Diagnostics.All(d => d.Severity != DiagnosticSeverity.Error))
 
 | Type | Purpose |
 |---|---|
-| `CompilationService` | Razor pipeline plus roslyn, running on WebAssembly. Produces an assembly from a set of code files |
-| `CodeFile`, `CodeFileType` | A file of the snippet — razor, c# or the package reference list |
-| `CompilationDiagnostic` | One error or warning, mapped back to the line the user wrote |
+| `CompilationService` | Compiles in the browser: Playzor.Compiler on the assemblies of the running app and the packages of the snippet |
+| `PlayzorCompilerOptions` | `FrameworkBaseAddress`, `AdditionalReferenceRoots` (assemblies of your app the code may use), `NuGetEnabled` |
+| `FrameworkReferenceSource` | The references of the running WebAssembly app, fetched over http. An `IReferenceSource` |
+| `CodeFile`, `CodeFileType`, `CompilationDiagnostic`, `CompilationDiagnosticKind` | Files and diagnostics. They moved to [Playzor.Compiler](https://www.nuget.org/packages/Playzor.Compiler), with the same namespace and type forwards |
 | `NugetReferenceService` | Resolves packages including their dependencies and picks the right target framework |
 | `InlineCode` | Encodes a snippet into an url (deflate + base64url) — the format shared links use |
 | `Brand` | Title, description, colors and default snippet per domain |
+
+The browser compiler loads the plain dlls of the app, so the host project needs `WasmEnableWebcil=false` and
+`WasmFingerprintAssets=false`.
 
 ## The server seam
 
@@ -44,6 +49,6 @@ class MyApi : IPlayzorApi { … }
 
 ## Note on dependencies
 
-The compiler hands MudBlazor and MudBlazor.Extensions to the user code as ambient references and
+`CompilationService` hands MudBlazor and MudBlazor.Extensions to the user code as ambient references and
 usings, so a snippet can render mud components without declaring anything. That is why this
 package depends on them.

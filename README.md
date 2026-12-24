@@ -11,6 +11,7 @@ the browser, run it — no server round trip, no project, no install. Running in
 |---|---|
 | [Playzor.Blazor.Editor](Playzor.Blazor.Editor/README.md) | The whole playground as one component: monaco, panels, tool bar |
 | [Playzor.Core](Playzor.Core/README.md) | The compiler underneath, without any ui |
+| [Playzor.Compiler](Playzor.Compiler/README.md) | The compiler for a server or any other .NET process, without ui dependencies |
 | [Playzor.Blazor](Playzor.Blazor/README.md) | The small embed — an iframe component and a web component |
 | [Playzor.Server](Playzor.Server/README.md) | `MapPlayzorApi()`: nuget proxy and optional snippet endpoints |
 | [Playzor.UserComponents](Playzor.UserComponents/README.md) | The stub assembly the compiled snippet replaces |
@@ -20,7 +21,7 @@ builder.Services.AddPlayzor();
 ```
 
 ```razor
-<PlayzorEditor Height="100%" />
+<PlayzorEditor Height="@("100%")" />
 ```
 
 ## Building this repository
@@ -43,7 +44,7 @@ github/
 
 `-p:UseMudExSource=true|false` overrides the choice.
 
-All five packages share one version.
+All six packages share one version.
 
 ## License
 
