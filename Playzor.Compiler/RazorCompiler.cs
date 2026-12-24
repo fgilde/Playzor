@@ -249,7 +249,8 @@ public sealed class RazorCompiler
     private static SyntaxTree Parse(string code, string path, CancellationToken ct) =>
         CSharpSyntaxTree.ParseText(code, ParseOptions, path, cancellationToken: ct);
 
-    private static string NormalizePath(string path) => path.Replace('\\', '/').TrimStart('/');
+    /// <summary>The path the engine knows a file by: relative, forward slashes.</summary>
+    internal static string NormalizePath(string path) => path.Replace('\\', '/').TrimStart('/');
 
     private static bool HasErrors(IEnumerable<CompilationDiagnostic> diagnostics) =>
         diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
@@ -309,9 +310,15 @@ public sealed class RazorCompiler
                 }
             }
 
-            var result = CompilationDiagnostic.FromCSharpDiagnostic(diagnostic);
-            (result.File, result.Line) = (file?.File.Path, line);
-            return result;
+            return new CompilationDiagnostic
+            {
+                Kind = CompilationDiagnosticKind.CSharp,
+                Code = diagnostic.Id,
+                Severity = diagnostic.Severity,
+                Description = diagnostic.GetMessage(),
+                File = file?.File.Path,
+                Line = line,
+            };
         }
 
         /// <param name="diagnostic">What razor reported.</param>
@@ -321,9 +328,15 @@ public sealed class RazorCompiler
             // razor repeats the errors of an _Imports.razor for every component, with the position in the imports file
             var file = Find(diagnostic.Span.FilePath) is { IsImport: true } import ? import : _files[component];
 
-            var result = CompilationDiagnostic.FromRazorDiagnostic(diagnostic);
-            (result.File, result.Line) = (file.File.Path, UserLine(file, diagnostic.Span.LineIndex));
-            return result;
+            return new CompilationDiagnostic
+            {
+                Kind = CompilationDiagnosticKind.Razor,
+                Code = diagnostic.Id,
+                Severity = (DiagnosticSeverity)diagnostic.Severity,
+                Description = diagnostic.GetMessage(),
+                File = file.File.Path,
+                Line = UserLine(file, diagnostic.Span.LineIndex),
+            };
         }
 
         private SourceFile? Find(string? path)

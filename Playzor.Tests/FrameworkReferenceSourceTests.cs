@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Playzor.Core;
@@ -22,11 +24,13 @@ public class FrameworkReferenceSourceTests
         Assert.That(handler.Requests.Select(u => u.AbsoluteUri), Has.All.StartsWith("https://app.test/sub/_framework/").And.All.EndsWith(".dll"));
     }
 
-    [Test] public async Task Falls_back_to_the_clients_base_address()
+    [TestCase("https://app.test/")]
+    [TestCase("https://app.test/sub/")]   // an app with <base href="/sub/">
+    public async Task Falls_back_to_the_clients_base_address(string baseAddress)
     {
         var handler = new DiskFrameworkHandler();
-        await new FrameworkReferenceSource(new HttpClient(handler) { BaseAddress = new Uri("https://app.test/") }).GetReferencesAsync();
-        Assert.That(handler.Requests.Select(u => u.AbsoluteUri), Has.All.StartsWith("https://app.test/_framework/"));
+        await new FrameworkReferenceSource(new HttpClient(handler) { BaseAddress = new Uri(baseAddress) }).GetReferencesAsync();
+        Assert.That(handler.Requests.Select(u => u.AbsoluteUri), Has.All.StartsWith(baseAddress + "_framework/"));
     }
 
     [Test] public void Without_a_base_address_the_error_says_what_to_set() =>
@@ -72,5 +76,41 @@ public class FrameworkReferenceSourceTests
         Assert.That(handler.Requests, Has.Count.EqualTo(requests));
         source.Reset();
         Assert.That(await source.GetReferencesAsync(), Is.Not.SameAs(first));
+    }
+
+    [Test] public async Task A_load_without_the_core_library_says_what_to_check_and_is_tried_again()
+    {
+        var handler = new DiskFrameworkHandler { Status = HttpStatusCode.NotFound };
+        var source = new FrameworkReferenceSource(new HttpClient(handler) { BaseAddress = new Uri("https://app.test/sub/") });
+        Assert.That(async () => await source.GetReferencesAsync(), Throws.InvalidOperationException
+            .With.Message.Contains("https://app.test/sub/_framework/")
+            .And.Message.Contains("WasmEnableWebcil=false")
+            .And.Message.Contains("WasmFingerprintAssets=false"));
+        handler.Status = null;
+        Assert.That(await source.GetReferencesAsync(), Is.Not.Empty);
+    }
+
+    [Test] public async Task A_status_other_than_not_found_fails_the_load_and_is_tried_again()
+    {
+        var handler = new DiskFrameworkHandler { Status = HttpStatusCode.InternalServerError };
+        var source = new FrameworkReferenceSource(new HttpClient(handler) { BaseAddress = new Uri("https://app.test/") });
+        Assert.That(async () => await source.GetReferencesAsync(), Throws.InstanceOf<HttpRequestException>());
+        handler.Status = null;
+        Assert.That(await source.GetReferencesAsync(), Is.Not.Empty);
+    }
+
+    [Test] public async Task A_cancelled_caller_does_not_cancel_the_load_for_the_others()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DiskFrameworkHandler { Gate = gate.Task };
+        var source = new FrameworkReferenceSource(new HttpClient(handler) { BaseAddress = new Uri("https://app.test/") });
+        using var cts = new CancellationTokenSource();
+        var cancelled = source.GetReferencesAsync(cts.Token).AsTask();
+        var other = source.GetReferencesAsync().AsTask();
+        cts.Cancel();
+        Assert.That(async () => await cancelled, Throws.InstanceOf<OperationCanceledException>());
+        gate.SetResult();
+        Assert.That(await other, Is.Not.Empty);
+        Assert.That(handler.Requests, Is.Unique);   // one load for both
     }
 }

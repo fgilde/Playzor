@@ -3,9 +3,6 @@ using System;
 
 namespace Playzor.Core
 {
-    using Playzor.Compiler;
-    using System.IO;
-    using Microsoft.AspNetCore.Razor.Language;
     using Microsoft.CodeAnalysis;
 
     /// <summary>An error or a warning of a compilation. Two with the same values are equal.</summary>
@@ -46,57 +43,5 @@ namespace Playzor.Core
 
         /// <summary>The compiler that reported it.</summary>
         public CompilationDiagnosticKind Kind { get; set; }
-
-        /// <summary>Lines the compiler sees before the user's first line of __Main.razor.</summary>
-        internal const int MainComponentInjectedLineCount = 3;
-
-        internal static CompilationDiagnostic FromCSharpDiagnostic(Diagnostic diagnostic)
-        {
-            if (diagnostic == null)
-            {
-                return null;
-            }
-
-            var mappedLineSpan = diagnostic.Location.GetMappedLineSpan();
-            var file = Path.GetFileName(mappedLineSpan.Path);
-            var line = mappedLineSpan.StartLinePosition.Line + 1; // roslyn is 0-based
-
-            if (file == CompilerDefaults.MainComponentFilePath)
-            {
-                // the main component is compiled with injected lines in front of the user code:
-                // the two MudBlazor provider tags and the @page directive (the leading newline of
-                // the provider block is eaten by TrimStart in CreateRazorProjectItem)
-                line -= MainComponentInjectedLineCount;
-            }
-
-            return new CompilationDiagnostic
-            {
-                Kind = CompilationDiagnosticKind.CSharp,
-                Code = diagnostic.Descriptor.Id,
-                Severity = diagnostic.Severity,
-                Description = diagnostic.GetMessage(),
-                File = file,
-                Line = line,
-            };
-        }
-
-        internal static CompilationDiagnostic FromRazorDiagnostic(RazorDiagnostic diagnostic)
-        {
-            if (diagnostic == null)
-            {
-                return null;
-            }
-
-            return new CompilationDiagnostic
-            {
-                Kind = CompilationDiagnosticKind.Razor,
-                Code = diagnostic.Id,
-                Severity = (DiagnosticSeverity)diagnostic.Severity,
-                Description = diagnostic.GetMessage(),
-                File = Path.GetFileName(diagnostic.Span.FilePath),
-
-                // Line = diagnostic.Span.LineIndex, // TODO: Find a way to calculate this
-            };
-        }
     }
 }

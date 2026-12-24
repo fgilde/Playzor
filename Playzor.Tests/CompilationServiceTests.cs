@@ -60,4 +60,54 @@ public class CompilationServiceTests
         var replaced = await Compile(Service(), ("__Main.razor", main), ("_Imports.razor", "@using System.Text"));
         Assert.That(Errors(replaced).Select(d => d.Code), Does.Contain("CS0103"));
     }
+
+    [Test]
+    public async Task Error_in_a_folder_component_names_its_path()
+    {
+        var r = await Compile(Service(), ("__Main.razor", Page + "<h1>x</h1>"), ("Components/Card.razor", "<p>c</p>\n@code {\n    int X = \"no\";\n}"));
+        var error = Errors(r).Single();
+        Assert.That((error.Code, error.File, error.Line), Is.EqualTo(("CS0029", "Components/Card.razor", (int?)3)));
+    }
+
+    [Test]
+    public async Task Emit_errors_are_reported()
+    {
+        var service = Service(new DiskFrameworkHandler { Missing = { "Microsoft.CSharp" } });
+        var r = await Compile(service, ("__Main.razor", Page + "<h1>x</h1>"), ("D.cs", "namespace App;\npublic class D {\n    public object M(dynamic d) => d.Foo();\n}"));
+        Assert.That(Errors(r).Select(d => d.Code), Does.Contain("CS0656"));
+        Assert.That(r.AssemblyBytes, Is.Null.Or.Empty);
+    }
+
+    [Test]
+    public async Task Without_nuget_no_package_service_is_needed()
+    {
+        var service = new CompilationService(new HttpClient(new DiskFrameworkHandler()), null,
+            new PlayzorCompilerOptions { NuGetEnabled = false, FrameworkBaseAddress = "http://app.test/" });
+        var statuses = new List<string>();
+        var r = await service.CompileToAssemblyAsync([new CodeFile { Path = "__Main.razor", Content = Page + "<h1>x</h1>" }],
+            [new NugetPackage { Id = "Humanizer", Version = "2.14.1" }], s => { statuses.Add(s); return Task.CompletedTask; });
+        Assert.That(r.AssemblyBytes, Is.Not.Empty);
+        Assert.That(r.Compilation, Is.Not.Null);
+        Assert.That(statuses, Is.EqualTo(new[] { "Compiling Assembly" }));
+    }
+
+    [Test]
+    public async Task An_unreadable_framework_assembly_is_loaded_again_once()
+    {
+        CodeFile[] files = [new() { Path = "__Main.razor", Content = Page + "<h1>x</h1>" }];
+        var retried = await Service(new DiskFrameworkHandler { CorruptOnce = { "FluentValidation" } }).CompileToAssemblyAsync(files, [], null);
+        Assert.That(Errors(retried), Is.Empty);
+        Assert.That(retried.AssemblyBytes, Is.Not.Empty);
+
+        var notRetried = await Service(new DiskFrameworkHandler { CorruptOnce = { "FluentValidation" } }).CompileToAssemblyAsync(files, [], null, retryOnInMemoryError: false);
+        Assert.That(Errors(notRetried).Select(d => d.Code), Does.Contain("CS0009"));
+    }
+
+    [Test]
+    public async Task An_error_in_the_page_line_has_no_line_of_the_users_file()
+    {
+        var r = await Compile(Service(), ("__Main.razor", "@page \"no-slash\"\n<h1>x</h1>"));
+        var error = Errors(r).First();
+        Assert.That((error.File, error.Line), Is.EqualTo(("__Main.razor", (int?)null)));
+    }
 }

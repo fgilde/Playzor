@@ -26,6 +26,8 @@ namespace Playzor.Core;
 /// </summary>
 public sealed class FrameworkReferenceSource : IReferenceSource
 {
+    private static readonly string CoreLibrary = typeof(object).Assembly.GetName().Name; // System.Private.CoreLib
+
     private readonly HttpClient _httpClient;
     private readonly PlayzorCompilerOptions _options;
     private readonly object _gate = new();
@@ -41,7 +43,7 @@ public sealed class FrameworkReferenceSource : IReferenceSource
     }
 
     /// <inheritdoc />
-    /// <exception cref="InvalidOperationException">There is no base address to load from.</exception>
+    /// <exception cref="InvalidOperationException">There is no base address to load from, or the core library is not served there.</exception>
     /// <exception cref="HttpRequestException">An assembly could not be fetched; the next call tries again.</exception>
     public ValueTask<IReadOnlyList<MetadataReference>> GetReferencesAsync(CancellationToken ct = default)
     {
@@ -72,7 +74,14 @@ public sealed class FrameworkReferenceSource : IReferenceSource
                 $"No address to load the framework assemblies from: set {nameof(PlayzorCompilerOptions)}.{nameof(PlayzorCompilerOptions.FrameworkBaseAddress)} or HttpClient.BaseAddress.");
         var framework = baseAddress.TrimEnd('/') + "/_framework/";
 
-        var references = await Task.WhenAll(AssemblyNames().Select(name => FetchAsync(framework + name + ".dll")));
+        var names = AssemblyNames().ToList();
+        var references = await Task.WhenAll(names.Select(name => FetchAsync(framework + name + ".dll")));
+
+        // nothing compiles without it: this is no trimmed host, but a wrong address or other file names
+        if (references[names.IndexOf(CoreLibrary)] is null)
+            throw new InvalidOperationException(
+                $"{framework}{CoreLibrary}.dll is not served. Check that the app is served from this address ({nameof(PlayzorCompilerOptions)}.{nameof(PlayzorCompilerOptions.FrameworkBaseAddress)} or HttpClient.BaseAddress) and that its project sets WasmEnableWebcil=false and WasmFingerprintAssets=false.");
+
         return references.Where(r => r != null).ToList().AsReadOnly();
     }
 
