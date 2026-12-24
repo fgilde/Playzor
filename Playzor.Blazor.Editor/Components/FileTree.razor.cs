@@ -31,6 +31,24 @@ public partial class FileTree
     [Parameter] public EventCallback<string> OnDelete { get; set; }
 
     private List<TreeItemData<string>> _items = new();
+    private readonly HashSet<string> _collapsed = new(); // paths of folders
+
+    private sealed class Folder : TreeItemData<string>
+    {
+        public string Path { get; init; }
+    }
+
+    /// <summary>What tells an item from the others on its level: the path, also of a folder, which has no value.</summary>
+    private static (string Folder, string File) KeyOf(ITreeItemData<string> item) => ((item as Folder)?.Path, item.Value);
+
+    private bool IsExpanded(ITreeItemData<string> item) => item is not Folder folder || !_collapsed.Contains(folder.Path);
+
+    private void SetExpanded(ITreeItemData<string> item, bool expanded)
+    {
+        if (item is not Folder folder) return;
+        if (expanded) _collapsed.Remove(folder.Path);
+        else _collapsed.Add(folder.Path);
+    }
 
     private IEnumerable<CodeFile> AvailableTemplates =>
         CodeFileTemplates.All().Where(t => Files.All(f => f.Path != t.Path));
@@ -62,8 +80,9 @@ public partial class FileTree
                      .GroupBy(e => e.Segments[depth])
                      .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
         {
-            result.Add(new TreeItemData<string>
+            result.Add(new Folder
             {
+                Path = string.Join('/', folder.First().Segments.Take(depth + 1)),
                 Text = folder.Key,
                 Icon = Icons.Material.Outlined.Folder,
                 Expanded = true,

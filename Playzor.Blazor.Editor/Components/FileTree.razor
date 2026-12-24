@@ -31,8 +31,9 @@
         <ItemTemplate>
             @* The tree hands its items out by position and tells them about the selection only when that changes. The key keeps
                an item from taking over the mark of the file that was in its place before one was added or removed; Selected
-               marks an item that is new, which the tree does not do within a folder. *@
-            <MudTreeViewItem @key="(context.Value, context.Text)" Value="@context.Value" Selected="@(context.Value != null && context.Value == ActivePath)" Icon="@context.Icon" Items="@context.Children" Expanded="true">
+               marks an item that is new, which the tree does not do within a folder. An item is
+               made anew when its place changes, so which folders are collapsed is kept here. *@
+            <MudTreeViewItem @key="KeyOf(context)" Value="@context.Value" Selected="@(context.Value != null && context.Value == ActivePath)" Icon="@context.Icon" Items="@context.Children" Expanded="@IsExpanded(context)" ExpandedChanged="@(expanded => SetExpanded(context, expanded))">
                 <BodyContent Context="item">
                     <div class="d-flex align-center flex-grow-1" style="min-width:0">
                         <MudText Typo="Typo.body2" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@context.Text</MudText>

@@ -140,6 +140,43 @@ public class FileTreeTests
         Assert.That(await TabsAsync(host), Is.EqualTo(before));
     }
 
+    /// <summary>A collapsed folder stays collapsed and the others open, whatever comes or goes before it.</summary>
+    [TestCase("Aaa/One.razor")]
+    [TestCase("Aa.razor")]
+    [TestCase("Parts/Abc/One.razor")]
+    [TestCase("Parts/Aa.razor")]
+    public async Task A_collapsed_folder_stays_collapsed(string other)
+    {
+        await using var host = await HostAsync(Card, "Parts/Sub/Deep.razor", "Zoo/Sub/Ape.razor");
+        foreach (var folder in new[] { "Sub", "Zoo" })
+            await ToggleAsync(host, folder); // the Sub of Parts, not the one of Zoo
+        Assert.That(await CollapsedAsync(host), Is.EqualTo(new[] { "Sub", "Zoo" }));
+
+        await ApplyAsync(host, other);
+        Assert.That(await CollapsedAsync(host), Is.EqualTo(new[] { "Sub", "Zoo" }));
+        await RemoveAsync(host, other);
+        Assert.That(await CollapsedAsync(host), Is.EqualTo(new[] { "Sub", "Zoo" }));
+
+        await ToggleAsync(host, "Zoo");
+        await ApplyAsync(host, other);
+        Assert.That(await CollapsedAsync(host), Is.EqualTo(new[] { "Sub" }));
+    }
+
+    private static async Task<IEnumerable<string>> CollapsedAsync(EditorHost host) =>
+        (await ItemsAsync(host)).Where(i => i.Value == null && !IsExpanded(i)).Select(Name);
+
+    private static string Name(MudTreeViewItem<string> item) => Member<ITreeItemData<string>>(item, "CurrentItemData").Text;
+
+    private static bool IsExpanded(MudTreeViewItem<string> item) =>
+        (bool)item.GetType().GetMethod("GetExpanded", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(item, null)!;
+
+    /// <summary>The arrow in front of a folder, the first of that name.</summary>
+    private static async Task ToggleAsync(EditorHost host, string folder)
+    {
+        var item = (await ItemsAsync(host)).First(i => i.Value == null && Name(i) == folder);
+        await host.InvokeAsync(() => (Task)item.GetType().GetMethod("OnItemExpanded", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(item, [!IsExpanded(item)])!);
+    }
+
     /// <summary>The dock items of the files by id, each with the component that stands for it.</summary>
     private static async Task<Dictionary<string, object>> TabsAsync(EditorHost host) =>
         (await host.FindAsync<MudBlazor.Extensions.Components.MudExDockItem>()).Where(i => i.Id.StartsWith("ed:")).ToDictionary(i => i.Id, i => (object)i);
