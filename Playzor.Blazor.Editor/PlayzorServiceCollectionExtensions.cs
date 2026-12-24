@@ -1,4 +1,5 @@
 using Blazored.LocalStorage;
+using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Localization;
@@ -26,7 +27,8 @@ public static class PlayzorServiceCollectionExtensions
     /// </para>
     /// <para>
     /// An <see cref="System.Net.Http.HttpClient"/> with the app base address has to be registered
-    /// by the host.
+    /// by the host for the NuGet packages. The compiler loads the assemblies of the app from its base uri,
+    /// whatever address that client has; see <see cref="ConfigurePlayzorCompiler"/>.
     /// </para>
     /// </summary>
     /// <param name="services">The service collection.</param>
@@ -58,11 +60,40 @@ public static class PlayzorServiceCollectionExtensions
         services.TryAddScoped<PlayzorLocalizer>();
         services.TryAddScoped<IStringLocalizer>(sp => sp.GetRequiredService<PlayzorLocalizer>());
 
-        services.TryAddScoped<CompilationService>();
+        GetOrAddCompilerOptions(services);
+        services.TryAddScoped(sp =>
+        {
+            var options = sp.GetRequiredService<PlayzorCompilerOptions>();
+            options.FrameworkBaseAddress ??= sp.GetService<NavigationManager>()?.BaseUri;
+            return new CompilationService(sp.GetService<HttpClient>() ?? new HttpClient(),
+                options.NuGetEnabled ? sp.GetRequiredService<NugetReferenceService>() : null, options);
+        });
         services.TryAddScoped<NugetReferenceService>();
         services.TryAddScoped<NuGetPackageSearcher>();
 
         return services;
+    }
+
+    /// <summary>
+    /// Settings of the in-browser compiler; may be called before or after <see cref="AddPlayzor"/>, and more than once.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="configure">Changes the one <see cref="PlayzorCompilerOptions"/> instance of the app.</param>
+    /// <exception cref="InvalidOperationException">The host registered <see cref="PlayzorCompilerOptions"/> itself, and not as an instance.</exception>
+    public static IServiceCollection ConfigurePlayzorCompiler(this IServiceCollection services, Action<PlayzorCompilerOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        configure(GetOrAddCompilerOptions(services)
+            ?? throw new InvalidOperationException($"Register {nameof(PlayzorCompilerOptions)} as an instance, or leave it to {nameof(ConfigurePlayzorCompiler)}."));
+        return services;
+    }
+
+    /// <summary>The registered options; null when the host registered them without an instance.</summary>
+    private static PlayzorCompilerOptions GetOrAddCompilerOptions(IServiceCollection services)
+    {
+        services.TryAddSingleton(new PlayzorCompilerOptions());
+        return services.Last(d => d.ServiceType == typeof(PlayzorCompilerOptions)).ImplementationInstance as PlayzorCompilerOptions;
     }
 
     /// <summary>

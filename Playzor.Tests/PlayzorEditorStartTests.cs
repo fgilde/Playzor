@@ -47,6 +47,7 @@ public class PlayzorEditorStartTests
         private readonly string _domId;
 
         public List<string> Events { get; } = [];
+        public bool SearchAsked => _searchAsked.Task.IsCompleted;
 
         /// <summary>Set: every package search from now on fails with it.</summary>
         public Exception SearchFails { get; set; }
@@ -71,7 +72,7 @@ public class PlayzorEditorStartTests
 
         private SlowStart(Breakpoint screen) => _domId = screen == Breakpoint.Xs ? "playzor-editor-mobile" : "playzor-editor-ed-1";
 
-        public static async Task<SlowStart> BeginAsync(Source source, Breakpoint screen, Dictionary<string, object> more = null)
+        public static async Task<SlowStart> BeginAsync(Source source, Breakpoint screen, Dictionary<string, object> more = null, bool nuGet = true)
         {
             var start = new SlowStart(screen);
             if (source is Source.StoredRestored or Source.StoredOffered)
@@ -101,7 +102,7 @@ public class PlayzorEditorStartTests
             foreach (var (name, value) in more ?? [])
                 parameters[name] = value;
             start.Host = await EditorHost.CreateAsync((_, _) => Task.FromResult(new CompileResult(null, [])), parameters: parameters, js: start._js,
-                api: start, page: screen, wait: false, monacoIsLoaded: true, store: start);
+                api: start, page: screen, wait: false, monacoIsLoaded: true, store: start, nuGet: nuGet);
             return start;
         }
 
@@ -626,5 +627,146 @@ public class PlayzorEditorStartTests
             Throws.InstanceOf<System.Net.Http.HttpRequestException>());
         await start.RenderPageAsync();
         Assert.That(start.Told, Is.Empty);
+    }
+
+    private const string PackagesKept = "not json";
+
+    /// <summary>The packages file is one the host or the store has, or not there at all.</summary>
+    private static CodeFile[] WithoutNuGet(bool withPackagesFile) => withPackagesFile ? [F(Main, Mine), F(Packages, PackagesKept)] : [F(Main, Mine)];
+
+    private static async Task<SlowStart> BeginWithoutNuGetAsync(bool withPackagesFile, Breakpoint screen, Dictionary<string, object> more = null) =>
+        await SlowStart.BeginAsync(Source.Files, screen, new(more ?? []) { [nameof(PlayzorEditor.Files)] = WithoutNuGet(withPackagesFile) }, nuGet: false);
+
+    private static IEnumerable<string> Paths(SlowStart start) => start.Host.Editor.GetFiles().Select(f => f.Path);
+
+    [Test, Combinatorial]
+    public async Task Without_nuget_the_start_asks_and_waits_for_no_package_search(
+        [Values] Source source, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        var expected = source == Source.StoredOffered ? "<h1>default</h1>" : Mine;
+        await using var start = await SlowStart.BeginAsync(source, screen, nuGet: false);
+        await start.ReachAsync(Step.PackageSearch); // which never answers
+        await start.Host.Added.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(start.Shown, Is.EqualTo(expected), "without a render from outside");
+        await start.RenderPageAsync();
+        await start.Host.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        // those of the source and nothing the editor added
+        var handedIn = source is Source.Files or Source.StoredRestored;
+        Assert.That(Paths(start), Is.EqualTo(handedIn ? new[] { Main, Packages } : [Main]));
+        Assert.That(start.Events, Is.EqualTo(source switch
+        {
+            Source.Files => Array.Empty<string>(),
+            Source.StoredRestored => [$"saved {Main}={Mine}", $"saved {Packages}={SomePackage}"],
+            _ => [$"saved {Main}={expected}"],
+        }));
+        Assert.That(start.SearchAsked, Is.False);
+        Assert.That(start.Told, Is.Empty);
+        Assert.That(start.Installed, Is.Empty);
+        Assert.That(start.Creations, Is.EqualTo(1));
+    }
+
+    [TestCase(Breakpoint.Xs)]
+    [TestCase(Breakpoint.Lg)]
+    public async Task Without_nuget_the_auto_run_waits_for_the_files_only(Breakpoint screen)
+    {
+        var compiled = 0;
+        await using var start = await BeginWithoutNuGetAsync(false, screen, new()
+        {
+            [nameof(PlayzorEditor.AutoRun)] = true,
+            [nameof(PlayzorEditor.OnCompiled)] = EventCallback.Factory.Create<CompileToAssemblyResult>(this, () => compiled++),
+        });
+        Assert.That(compiled, Is.Zero);
+        await start.ReachAsync(Step.PackageSearch);
+        for (var i = 0; i < 100 && compiled == 0; i++)
+            await Task.Delay(50);
+
+        Assert.That(compiled, Is.EqualTo(1));
+        Assert.That(start.SearchAsked, Is.False);
+        Assert.That(start.Events, Is.Empty);
+    }
+
+    [Test, Combinatorial]
+    public async Task Without_nuget_there_is_no_packages_ui([Values] bool nuGet, [Values] bool inDialog)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.Files, Breakpoint.Lg, new() { [nameof(PlayzorEditor.PackagesInDialog)] = inDialog }, nuGet);
+        await start.ReachAsync(Step.Done);
+        await start.RenderPageAsync();
+
+        var icons = await start.Host.FindAsync<MudIcon>();
+        Assert.That(icons.Count(i => i.Icon == MudBlazor.Extensions.Core.MudExIcons.Custom.Brands.Nuget), nuGet ? Is.EqualTo(3) : Is.Zero, "tool bar, status bar and packages panel");
+        var panels = await start.Host.FindAsync<MudBlazor.Extensions.Components.MudExDockItem>();
+        Assert.That(panels.Select(p => p.Id), nuGet ? Does.Contain("packages") : Does.Not.Contain("packages").And.Contain("errors"));
+        var menu = (IEnumerable<KeyValuePair<string, (string, string, PlayzorPanels)>>)typeof(PlayzorEditor)
+            .GetProperty("AvailablePanels", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(start.Host.Editor)!;
+        Assert.That(menu.Select(p => p.Key), nuGet ? Does.Contain("packages") : Does.Not.Contain("packages").And.Contain("errors"));
+    }
+
+    [Test]
+    public async Task The_preview_address_carries_packages_only_with_nuget([Values] bool nuGet)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.Files, Breakpoint.Lg, nuGet: nuGet);
+        await start.ReachAsync(Step.Done);
+        start.Host.Editor.ReloadPreview();
+        var address = (string)start.Host.Js.Calls.Last(c => c.Name == PlayzorJs.Preview.Navigate).Args[1];
+        Assert.That(address, nuGet ? Does.Contain("packages=") : Does.Not.Contain("packages"));
+    }
+
+    /// <summary>However a session comes in later, it has the files it was given.</summary>
+    [Test, Combinatorial]
+    public async Task Without_nuget_no_later_session_gets_a_packages_file_or_a_search(
+        [Values] bool withPackagesFile, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.StoredOffered, screen, nuGet: false);
+        start.SearchFails = new System.Net.Http.HttpRequestException("offline");
+        await start.ReachAsync(Step.Done);
+        await start.SetFilesAsync(WithoutNuGet(withPackagesFile));
+        await start.Host.RunAsync();
+        Assert.That(Paths(start), Is.EqualTo(WithoutNuGet(withPackagesFile).Select(f => f.Path)));
+        Assert.That(start.Events, Is.Empty);
+
+        // nothing left that would write it
+        await start.PanelChangesToAsync("New.One");
+        await start.Host.InvokeAsync("EditPackageReferencesAsync", false).WaitAsync(TimeSpan.FromSeconds(10));
+        await start.Host.RunAsync();
+        Assert.That(start.Events, Is.Empty);
+
+        await start.Host.InvokeAsync(() => start.Host.Editor.TakeUploadAsync([new() { FileName = Main, Data = "up"u8.ToArray() }]));
+        Assert.That(Paths(start), Is.EqualTo(new[] { Main }));
+        // a file of the session before that is gone is told like any other
+        Assert.That(start.Events, Is.EquivalentTo(withPackagesFile ? new[] { $"saved {Main}=up", $"deleted {Packages}" } : [$"saved {Main}=up"]));
+
+        await start.Host.InvokeAsync(() => start.Host.Editor.RestoreStoredSessionAsync());
+        Assert.That(start.FileContent(Packages), Is.EqualTo(SomePackage), "the stored session has one");
+        Assert.That(start.Told, Is.Empty);
+        Assert.That(start.SearchAsked, Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Without_nuget_a_packages_file_of_the_host_is_a_file_like_any_other(bool shown)
+    {
+        await using var start = await BeginWithoutNuGetAsync(true, Breakpoint.Xs, new() { [nameof(PlayzorEditor.ShowHiddenFiles)] = shown });
+        await start.ReachAsync(Step.Done);
+        var names = (IEnumerable<string>)typeof(PlayzorEditor)
+            .GetProperty("CodeFileNames", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(start.Host.Editor)!;
+        Assert.That(names, Is.EqualTo(shown ? new[] { Main, Packages } : [Main]));
+
+        await start.Host.RunAsync();
+        Assert.That(start.FileContent(Packages), Is.EqualTo(PackagesKept));
+        Assert.That(start.Events, Is.Empty);
+
+        await start.Host.InvokeAsync(() => start.Host.Editor.OpenFileAsync(Packages));
+        start.Type("mine");
+        await start.Host.RunAsync();
+        Assert.That(start.FileContent(Packages), Is.EqualTo("mine"));
+        Assert.That(start.Events, Is.EqualTo(new[] { $"saved {Packages}=mine" }));
+
+        start.Events.Clear();
+        await start.Host.InvokeAsync("HandleDeleteFileAsync", Packages);
+        await start.Host.RunAsync();
+        Assert.That(Paths(start), Is.EqualTo(new[] { Main }));
+        Assert.That(start.Events, Is.EqualTo(new[] { $"deleted {Packages}" }));
     }
 }

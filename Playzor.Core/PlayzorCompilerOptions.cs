@@ -8,7 +8,7 @@ public class PlayzorCompilerOptions
 {
     /// <summary>
     /// Address the app is served from; "_framework/{name}.dll" is fetched below it.
-    /// Null: the HttpClient's BaseAddress.
+    /// Null: AddPlayzor of Playzor.Blazor.Editor sets the base uri of the app; without it the HttpClient's BaseAddress counts.
     /// </summary>
     public string FrameworkBaseAddress { get; set; }
 

@@ -42,7 +42,6 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     [Inject] private ILocalStorageService Storage { get; set; }
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
-    [Inject] private NuGetPackageSearcher PackageSearch { get; set; }
     [Inject] private MudExFileService FileService { get; set; }
     [Inject] private PlayzorLocalizer PlayzorLocalizer { get; set; }
     [Inject] private IServiceProvider Services { get; set; }
@@ -377,7 +376,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private bool _packagesKnown; // the installed packages are those of the reference file, by a lookup or as the file names them
 
     /// <summary>The panel writes the reference file from its list, so not before that list holds the packages of the file.</summary>
-    private bool PackagesPanelMayWrite => _ready && _packagesKnown;
+    private bool PackagesPanelMayWrite => _nuGetEnabled && _ready && _packagesKnown;
     private IPlayzorSnippetStore _resolvedStore;
     private IReadOnlyList<string> _storeSamples = Array.Empty<string>();
     private string _previewError;
@@ -386,6 +385,14 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     internal TimeSpan PreviewLoadTime { get; set; } = TimeSpan.FromSeconds(4);
 
     private CompilationService _compilationService;
+    private NuGetPackageSearcher _packageSearch;
+
+    /// <summary>
+    /// <see cref="PlayzorCompilerOptions.NuGetEnabled"/>, on without registered options. When off nothing is looked up
+    /// and the reference file is neither added nor read: one that the host hands in is a file like any other.
+    /// </summary>
+    private bool _nuGetEnabled = true;
+
     private readonly HostCompile _hostCompile = new();
     private readonly FileReports _fileReports = new();
     private IReadOnlyList<CodeFile> _hostFiles; // set by the host, not yet the session
@@ -412,8 +419,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private int ErrorsCount => Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
     private int WarningsCount => Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Warning);
 
-    private bool HasButton(PlayzorToolButtons button) => ToolButtons.HasFlag(button);
-    private bool HasPanel(PlayzorPanels panel) => Panels.HasFlag(panel);
+    private bool HasButton(PlayzorToolButtons button) => ToolButtons.HasFlag(button) && (_nuGetEnabled || button != PlayzorToolButtons.Packages);
+    private bool HasPanel(PlayzorPanels panel) => Panels.HasFlag(panel) && (_nuGetEnabled || panel != PlayzorPanels.Packages);
 
     private static string EditorPanelId(string path) => "ed:" + path;
     private static string FileTitle(string path) => path.Contains('/') ? path[(path.LastIndexOf('/') + 1)..] : path;
@@ -470,6 +477,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         // before the first await: whatever the host sets from here on wins over what the start still finds
         var replacements = _replacements;
         _lastFilesParameter = Files;
+        _nuGetEnabled = Services.GetService<PlayzorCompilerOptions>()?.NuGetEnabled != false;
+        if (_nuGetEnabled) // now, the container may be gone when the start gets to its lookup
+            _packageSearch = Services.GetRequiredService<NuGetPackageSearcher>();
 
         _keys = new PlayzorStorageKeys(StateKey ?? string.Empty);
         if (Culture != null)
@@ -931,7 +941,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     {
         if (!HasPanel(PlayzorPanels.Preview)) return;
 
-        var packageParam = JsonConvert.SerializeObject(_installedPackages, CoreConstants.PackageSerializerSettings);
+        var packageParam = _nuGetEnabled ? JsonConvert.SerializeObject(_installedPackages, CoreConstants.PackageSerializerSettings) : null;
         var target = _compiledOnce ? CompiledPreviewUrl : PreviewUrl;
         // the preview page reads dark/light from its url, so it follows the editor theme on load
         var url = PreviewAddress.Compose(target, packageParam, DarkMode, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -1296,6 +1306,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task EditPackageReferencesAsync(bool fromBottom)
     {
+        if (!_nuGetEnabled) return;
+
         _installedPackages = await GetInstalledAsync();
         _packagesKnown = true;
         var dialog = await DialogService.ShowComponentInDialogAsync<PackageReferences>(L["Manage Nuget packages"], "",
@@ -1341,6 +1353,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     private async Task EnsureInstalledPackagesAsync()
     {
+        if (!_nuGetEnabled) return;
+
         try
         {
             var wanted = JsonConvert.DeserializeObject<List<NugetPackage>>(EnsureReferenceFile().Content);
@@ -1356,8 +1370,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         }
     }
 
+    /// <summary>The reference file, added when the session has none; null without NuGet.</summary>
     private CodeFile EnsureReferenceFile()
-        => CodeFiles.Values.FirstOrDefault(c => c.Path == CoreConstants.PackageRef)
+        => !_nuGetEnabled ? null : CodeFiles.Values.FirstOrDefault(c => c.Path == CoreConstants.PackageRef)
            ?? AddCodeFile(new CodeFile
            {
                Path = CoreConstants.PackageRef,
@@ -1366,9 +1381,11 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task<NugetPackage[]> GetInstalledAsync()
     {
+        if (!_nuGetEnabled) return [];
+
         var refFile = EnsureReferenceFile();
         var tasks = JsonConvert.DeserializeObject<List<NugetPackage>>(refFile.Content)
-            .Select(x => PackageSearch.SearchForPackagesAsync(x.Id, 1));
+            .Select(x => _packageSearch.SearchForPackagesAsync(x.Id, 1));
         var results = await Task.WhenAll(tasks);
         return results.SelectMany(r => r.Data).ToArray();
     }
@@ -1380,6 +1397,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     private async Task<NugetPackage[]> GetInstalledForStartAsync()
     {
+        if (!_nuGetEnabled) return [];
+
         var references = EnsureReferenceFile().Content;
         try
         {

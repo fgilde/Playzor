@@ -33,4 +33,7 @@ public class PlayzorEditorSurfaceTests
 
     [Test]
     public void The_compiler_is_not_injected() => Assert.That(Injected, Has.None.EqualTo(typeof(CompilationService)));
+
+    [Test]
+    public void The_package_search_is_not_injected() => Assert.That(Injected, Has.None.EqualTo(typeof(NuGetPackageSearcher)));
 }

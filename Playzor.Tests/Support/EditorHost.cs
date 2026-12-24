@@ -80,7 +80,7 @@ internal sealed class EditorHost : IAsyncDisposable
     public string PreviewError => (string)typeof(PlayzorEditor).GetField("_previewError", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Editor);
 
     public static async Task<EditorHost> CreateAsync(Func<IReadOnlyList<CodeFile>, CancellationToken, Task<CompileResult>> handler,
-        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null, Breakpoint? page = null, bool wait = true, bool monacoIsLoaded = false, IPlayzorSnippetStore store = null)
+        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null, Breakpoint? page = null, bool wait = true, bool monacoIsLoaded = false, IPlayzorSnippetStore store = null, bool nuGet = true)
     {
         js ??= new ScriptRecorder();
         var services = new ServiceCollection()
@@ -91,6 +91,8 @@ internal sealed class EditorHost : IAsyncDisposable
             .AddSingleton(CompilationServiceTests.Service())
             .AddSingleton(new HttpClient { BaseAddress = new Uri("https://localhost/") })
             .AddPlayzor(configureMudEx: _ => { });
+        if (!nuGet)
+            services.ConfigurePlayzorCompiler(o => o.NuGetEnabled = false);
         if (api != null)
             services.AddSingleton(api);
         if (store != null)
