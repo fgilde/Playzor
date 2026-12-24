@@ -62,6 +62,9 @@ Two more things are needed, and the editor tells you when one is missing:
 | `SnippetStore` | from DI | `IPlayzorSnippetStore` used by save and samples |
 | `SnippetId` / `SnippetIdChanged` | – | Id of the loaded snippet, set after saving |
 
+**Changing files from your code:** a new `Content` on a `CodeFile` the editor already holds does not reach an open editor.
+Hand in a new set through `Files` or `SetFilesAsync`.
+
 **One call at a time:** every later save and run waits until `OnFileSaved` or `OnFileDeleted` is done, so a handler that
 never returns blocks them all. Give the request a timeout.
 

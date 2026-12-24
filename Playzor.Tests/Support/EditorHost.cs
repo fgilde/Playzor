@@ -66,6 +66,7 @@ internal sealed class EditorHost : IAsyncDisposable
     }
 
     public PlayzorEditor Editor { get; private set; }
+
     /// <summary>Done when the editor has started up.</summary>
     public Task Added { get; private set; } = Task.CompletedTask;
 
@@ -79,7 +80,7 @@ internal sealed class EditorHost : IAsyncDisposable
     public string PreviewError => (string)typeof(PlayzorEditor).GetField("_previewError", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Editor);
 
     public static async Task<EditorHost> CreateAsync(Func<IReadOnlyList<CodeFile>, CancellationToken, Task<CompileResult>> handler,
-        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null, Breakpoint? page = null, bool wait = true)
+        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null, Breakpoint? page = null, bool wait = true, bool monacoIsLoaded = false, IPlayzorSnippetStore store = null)
     {
         js ??= new ScriptRecorder();
         var services = new ServiceCollection()
@@ -92,6 +93,8 @@ internal sealed class EditorHost : IAsyncDisposable
             .AddPlayzor(configureMudEx: _ => { });
         if (api != null)
             services.AddSingleton(api);
+        if (store != null)
+            services.AddSingleton(store);
         var host = new EditorHost(services.BuildServiceProvider()) { Js = js };
         js.Answers[PlayzorJs.Editor.GetValues] = _ => new Dictionary<string, string>(host.Monaco);
         js.Answers[PlayzorJs.Editor.SetValue] = args =>
@@ -99,6 +102,15 @@ internal sealed class EditorHost : IAsyncDisposable
             if (host.Monaco.ContainsKey((string)args[0])) host.Monaco[(string)args[0]] = (string)args[1];
             return null;
         };
+        if (monacoIsLoaded)
+        {
+            js.Answers[PlayzorJs.Editor.Create] = args =>
+            {
+                host.Monaco[(string)args[0]] = (string)args[1];
+                return null;
+            };
+        }
+
         var all = new Dictionary<string, object>
         {
             [nameof(PlayzorEditor.Files)] = new[] { new CodeFile { Path = CoreConstants.MainComponentFilePath, Content = "<h1>x</h1>" }, new CodeFile { Path = "app.json", Content = "{}" } },
@@ -112,14 +124,15 @@ internal sealed class EditorHost : IAsyncDisposable
             all[name] = value;
         if (page is { } breakpoint)
         {
-            host.Page = await host._renderer.AddAsync<EditorPage>(new() { [nameof(EditorPage.Editor)] = all, [nameof(EditorPage.Breakpoint)] = breakpoint });
+            host.Added = host._renderer.AddAsync<EditorPage>(new() { [nameof(EditorPage.Editor)] = all, [nameof(EditorPage.Breakpoint)] = breakpoint }, p => host.Page = p);
             host.Editor = host.Page.Instance;
         }
         else
         {
             host.Added = host._renderer.AddAsync<BareEditor>(all, e => host.Editor = e);
-            if (wait) await host.Added;
         }
+
+        if (wait) await host.Added;
 
         // the markup hands the ids out; markers go to the editors that have one
         typeof(PlayzorEditor).GetMethod("EditorDomId", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(host.Editor, [CoreConstants.MainComponentFilePath]);

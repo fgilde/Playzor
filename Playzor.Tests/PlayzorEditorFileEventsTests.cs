@@ -459,7 +459,7 @@ public class PlayzorEditorFileEventsTests
 
         Assert.That(_events, Is.Empty);
         Assert.That(host.Editor.GetFiles().Select(f => f.Path), Does.Contain("a.json"));
-        Assert.That(host.Editor.HasStoredSession, Is.False);
+        Assert.That(host.Editor.HasStoredSession, Is.True, "the user can still have it");
     }
 
     [Test]

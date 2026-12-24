@@ -385,6 +385,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private IReadOnlyList<CodeFile> _hostFiles; // set by the host, not yet the session
     private int _replacements;
     private int _swappingFiles = 1; // above 0 nothing is reported or collected; starting up counts
+    private readonly TaskCompletionSource _filesKnown = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _disposed;
 
     // additionally opened files (never the main file). Entries are append-only; closed files
@@ -460,6 +461,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <inheritdoc />
     protected override async Task OnInitializedAsync()
     {
+        // before the first await: whatever the host sets from here on wins over what the start still finds
+        var replacements = _replacements;
+        _lastFilesParameter = Files;
+
         _keys = new PlayzorStorageKeys(StateKey ?? string.Empty);
         if (Culture != null)
             PlayzorLocalizer.Culture = Culture;
@@ -477,11 +482,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             }
         }
 
-        _lastFilesParameter = Files;
-        var restored = await LoadStateAsync();
-
-        if (!CodeFiles.Any())
-            EnsureMainComponent();
+        var restored = await LoadStateAsync(replacements);
+        EnsureMainComponent();
 
         if (!restored)
         {
@@ -495,12 +497,15 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         EnsureReferenceFile();
         CodeFileNames = GetCodeFileNames();
         _swappingFiles--;
-        var replacements = _replacements;
+        _filesKnown.TrySetResult();
+
+        replacements = _replacements;
         var installed = await GetInstalledAsync();
         if (replacements == _replacements)
             _installedPackages = installed;
 
-        // the dock must not mount before this point: it reads the initial layout once, and blazor
+        // no editor before this point: it would start on a text that is not the session's, and the next save would
+        // take that for the user's. The dock must not mount either: it reads the initial layout once, and blazor
         // renders a component before its async initialization finished
         _ready = true;
 
@@ -548,6 +553,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     public override async ValueTask DisposeAsync()
     {
         _disposed = true;
+        _filesKnown.TrySetResult();
         _hostCompile.Cancel();
         _dotNetRef?.Dispose();
         try
@@ -574,10 +580,13 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <summary>True while a stored session was found and neither restored nor dismissed.</summary>
     public bool HasStoredSession => _storedSession != null;
 
-    private async Task<bool> LoadStateAsync()
+    /// <param name="replacements">The number of replacements when the start began; the host has set files when it is another.</param>
+    private async Task<bool> LoadStateAsync(int replacements)
     {
         if (Files != null)
         {
+            if (replacements != _replacements) return false;
+
             CodeFiles = Files.ToDictionary(f => f.Path, f => f);
             _fileReports.Reset(CodeFiles.Values);
             return false;
@@ -586,7 +595,6 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (!PersistState)
             return false;
 
-        var replacements = _replacements;
         try
         {
             var stored = await Storage.GetItemAsync<Dictionary<string, CodeFile>>(_keys.Code);
@@ -602,12 +610,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             if (string.IsNullOrWhiteSpace(layout) || layout == "{}")
                 layout = null;
 
-            if (replacements != _replacements)
-                return false; // the host set files meanwhile
-
-            if (!AutoRestoreState)
+            if (!AutoRestoreState || replacements != _replacements)
             {
-                // keep it aside and let the user decide — the default snippet greets them meanwhile
+                // keep it aside and let the user decide — the default snippet, or what the host has set, greets them meanwhile
                 _storedSession = new StoredSession(stored, openFiles, layout);
                 return false;
             }
@@ -666,7 +671,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task StoreStateAsync()
     {
-        if (!PersistState) return;
+        // while starting up it would overwrite the stored session, perhaps before it was read
+        if (!PersistState || !_filesKnown.Task.IsCompleted) return;
 
         await Storage.SetItemAsync(_keys.Code, CodeFiles);
         await Storage.SetItemAsync(_keys.OpenFiles, _openFiles.Where(f => f != null).ToList());
@@ -756,6 +762,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task CompileAsync()
     {
+        await _filesKnown.Task; // ctrl+s works before the start is through
         if (_disposed) return;
 
         CollectAllEditorContent();
