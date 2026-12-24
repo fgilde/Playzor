@@ -24,6 +24,9 @@ internal sealed class DiskFrameworkHandler : HttpMessageHandler
     /// <summary>Assembly names answered with bytes that are no assembly; each one once.</summary>
     public HashSet<string> CorruptOnce { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Assembly names answered with these bytes instead of the file.</summary>
+    public Dictionary<string, byte[]> Answers { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>No request is answered before this is completed.</summary>
     public Task Gate { get; set; } = Task.CompletedTask;
 
@@ -42,6 +45,9 @@ internal sealed class DiskFrameworkHandler : HttpMessageHandler
 
         var file = Path.GetFileName(uri.AbsolutePath);
         var name = Path.GetFileNameWithoutExtension(file);
+        if (Answers.TryGetValue(name, out var bytes))
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+
         bool corrupt;
         lock (CorruptOnce)
             corrupt = CorruptOnce.Remove(name);

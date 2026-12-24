@@ -85,7 +85,8 @@ public sealed class FrameworkReferenceSource : IReferenceSource
         return references.Where(r => r != null).ToList().AsReadOnly();
     }
 
-    /// <summary>Null for an assembly the host does not serve (trimmed): the compile then says what is missing.</summary>
+    /// <summary>Null for an assembly the host does not serve (trimmed): the compile then says what is missing.
+    /// Also null for a core library that is no assembly, as a host with a single-page fallback answers its index.html.</summary>
     private async Task<MetadataReference> FetchAsync(string url)
     {
         using var response = await _httpClient.GetAsync(url);
@@ -93,7 +94,11 @@ public sealed class FrameworkReferenceSource : IReferenceSource
             return null;
 
         response.EnsureSuccessStatusCode();
-        return MetadataReference.CreateFromImage(await response.Content.ReadAsByteArrayAsync());
+        var image = await response.Content.ReadAsByteArrayAsync();
+        if (url.EndsWith("/" + CoreLibrary + ".dll", StringComparison.Ordinal) && !image.AsSpan().StartsWith("MZ"u8))
+            return null;
+
+        return MetadataReference.CreateFromImage(image);
     }
 
     private IEnumerable<string> AssemblyNames()

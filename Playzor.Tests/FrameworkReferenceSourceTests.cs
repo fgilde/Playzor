@@ -90,6 +90,21 @@ public class FrameworkReferenceSourceTests
         Assert.That(await source.GetReferencesAsync(), Is.Not.Empty);
     }
 
+    /// <summary>A single-page fallback answers an unknown path with 200 and its index.html.</summary>
+    [TestCase("<!DOCTYPE html>")]
+    [TestCase("")]
+    public async Task A_web_page_for_the_core_library_counts_as_not_served_and_is_tried_again(string answer)
+    {
+        var handler = new DiskFrameworkHandler { Answers = { ["System.Private.CoreLib"] = System.Text.Encoding.UTF8.GetBytes(answer) } };
+        var source = new FrameworkReferenceSource(new HttpClient(handler) { BaseAddress = new Uri("https://app.test/sub/") });
+        Assert.That(async () => await source.GetReferencesAsync(), Throws.InvalidOperationException
+            .With.Message.Contains("https://app.test/sub/_framework/")
+            .And.Message.Contains("WasmEnableWebcil=false")
+            .And.Message.Contains("WasmFingerprintAssets=false"));
+        handler.Answers.Clear();
+        Assert.That(await source.GetReferencesAsync(), Is.Not.Empty);
+    }
+
     [Test] public async Task A_status_other_than_not_found_fails_the_load_and_is_tried_again()
     {
         var handler = new DiskFrameworkHandler { Status = HttpStatusCode.InternalServerError };
