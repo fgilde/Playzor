@@ -68,7 +68,7 @@ public class RazorCompilerDiagnosticsTests
 
     [Test] public async Task Emit_errors_come_back_as_diagnostics()
     {
-        // without Microsoft.CSharp the binder is content and only emitting fails (CS0656): today that is an empty assembly without a message
+        // without Microsoft.CSharp the binder is content and only emitting fails (CS0656)
         var compiler = new RazorCompiler(new TestReferences("Microsoft.CSharp"));
         var r = await compiler.CompileAsync(Request(("D.cs", "namespace App;\npublic class D {\n    public object M(dynamic d) => d.Foo();\n}")));
         Assert.That(Errors(r).Select(Key), Does.Contain(("CS0656", "D.cs", (int?)3)));
@@ -86,6 +86,14 @@ public class RazorCompilerDiagnosticsTests
     {
         var r = await Compiler.CompileAsync(Request(("__Main.razor", "<h1>x</h1>\n@code {\n    int X = \"no\";\n}"), ("Components/Card.razor", Broken)) with { AddUiProviders = true });
         Assert.That(Errors(r).Select(Key), Is.EquivalentTo(new[] { ("CS0029", "__Main.razor", (int?)3), ("CS0029", "Components/Card.razor", (int?)4) }));
+    }
+
+    [Test] public async Task Diagnostic_on_a_provider_line_has_no_line()
+    {
+        // without the usings nobody knows the two provider tags, the user's own tag is on line 1
+        var r = await Compiler.CompileAsync(Request(("__Main.razor", "<NoSuchThing />")) with { AddUiProviders = true, Usings = [] });
+        Assert.That(r.Diagnostics.Select(Key), Is.EquivalentTo(new[]
+            { ("RZ10012", "__Main.razor", (int?)null), ("RZ10012", "__Main.razor", null), ("RZ10012", "__Main.razor", 1) }));
     }
 
     [Test] public async Task Warnings_are_reported_and_do_not_fail_the_build()

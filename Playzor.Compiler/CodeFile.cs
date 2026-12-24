@@ -6,18 +6,25 @@ namespace Playzor.Core
     using System.Text.Json.Serialization;
     using System.Xml.Linq;
 
+    /// <summary>A source file in memory.</summary>
     public class CodeFile
     {
+        /// <summary>Extension of razor files.</summary>
         public const string RazorFileExtension = ".razor";
+        /// <summary>Extension of C# files.</summary>
         public const string CsharpFileExtension = ".cs";
+        /// <summary>Extension of the file that lists the packages; it is not compiled.</summary>
         public const string RefFileExtension = ".ref";
 
         private CodeFileType? type;
 
+        /// <summary>Path of the file, relative to the root folder.</summary>
         public string Path { get; init; }
 
+        /// <summary>Text of the file.</summary>
         public string Content { get; set; }
 
+        /// <summary>What the extension of <see cref="Path"/> says the file is.</summary>
         [JsonIgnore]
         public CodeFileType Type
         {
@@ -39,6 +46,8 @@ namespace Playzor.Core
             }
         }
 
+        /// <summary>A new file with the default content of its type.</summary>
+        /// <param name="name">Path of the file.</param>
         public static CodeFile Create(string name)
         {
             var nameWithoutExtension = System.IO.Path.GetFileNameWithoutExtension(name);

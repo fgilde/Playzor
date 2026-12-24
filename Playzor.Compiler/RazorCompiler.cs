@@ -17,6 +17,8 @@ public sealed class RazorCompiler
         "<MudDialogProvider FullWidth=\"true\" MaxWidth=\"MaxWidth.ExtraSmall\" />\n" +
         "<MudSnackbarProvider/>\n";
 
+    private const string NestedTooDeeplyCode = "PLZ0001";
+
     private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Preview);
 
     private static readonly CSharpCompilationOptions CompilationOptions = new(
@@ -39,15 +41,78 @@ public sealed class RazorCompiler
     public RazorCompiler(IReferenceSource references) => _references = references;
 
     /// <summary>Compiles the files of <paramref name="request"/>. What is wrong with them is in the diagnostics of the result.</summary>
+    /// <remarks>
+    /// The work is CPU-bound and runs on the calling thread: a server calls this from <c>Task.Run</c> with its time limit as
+    /// <paramref name="ct"/>. Source that is nested too deeply is the error <c>PLZ0001</c> where razor or Roslyn notice it in time;
+    /// where they do not, the stack overflows and ends the process, so a server compiles foreign code in a process of its own.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The request or its files are null.</exception>
+    /// <exception cref="ArgumentException">
+    /// Two files have the same path, a path contains a control character, a line break or a double quote,
+    /// or a part of the root namespace is a C# keyword.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
     public async Task<CompileResult> CompileAsync(CompileRequest request, CancellationToken ct = default) =>
         (await CompileWithCompilationAsync(request, ct).ConfigureAwait(false)).Result;
 
     /// <summary>Also hands out the final compilation; null when an error ended the run before it.</summary>
     internal async Task<(CompileResult Result, CSharpCompilation? Compilation)> CompileWithCompilationAsync(CompileRequest request, CancellationToken ct)
     {
+        var files = CheckRequest(request);
+        ct.ThrowIfCancellationRequested();
         var references = await _references.GetReferencesAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+
+        try
+        {
+            return Compile(request, files, references, ct);
+        }
+        catch (InsufficientExecutionStackException)
+        {
+            return (new CompileResult(null, [new CompilationDiagnostic
+            {
+                Kind = CompilationDiagnosticKind.Razor,
+                Code = NestedTooDeeplyCode,
+                Severity = DiagnosticSeverity.Error,
+                Description = "The source is nested too deeply to be compiled.",
+            }]), null);
+        }
+    }
+
+    /// <summary>Refuses what no compile can work with; returns the files with their normalised paths.</summary>
+    private static List<SourceFile> CheckRequest(CompileRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Files);
+
+        // KeywordNamespacePass must only ever meet keywords that come from folders
+        if (request.RootNamespace?.Split('.').FirstOrDefault(IsKeyword) is { } keyword)
+            throw new ArgumentException($"The root namespace '{request.RootNamespace}' contains the C# keyword '{keyword}'.", nameof(request));
 
         var files = request.Files.Select(f => new SourceFile(NormalizePath(f.Path), f)).ToList();
+        var paths = new HashSet<string>();
+        foreach (var (path, _) in files)
+        {
+            if (path.Any(IsForbiddenInPath))
+                throw new ArgumentException($"The path '{path}' contains a control character, a line break or a double quote.", nameof(request));
+            if (!paths.Add(path))
+                throw new ArgumentException($"There is more than one file with the path '{path}'.", nameof(request));
+        }
+
+        return files;
+    }
+
+    /// <summary>
+    /// Paths go into <c>#pragma checksum</c> and <c>#line</c> of the generated code as they are.
+    /// U+2028 and U+2029 are no control characters, but end a line in C#.
+    /// </summary>
+    private static bool IsForbiddenInPath(char c) => char.IsControl(c) || c is '"' or '\u2028' or '\u2029';
+
+    private static bool IsKeyword(string name) => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None;
+
+    private static (CompileResult Result, CSharpCompilation? Compilation) Compile(
+        CompileRequest request, List<SourceFile> files, IReadOnlyList<MetadataReference> references, CancellationToken ct)
+    {
         var imports = files.Where(f => f.IsImport).ToList();
         var components = files.Where(f => f.File.Type == CodeFileType.Razor && !f.IsImport).ToList();
 
@@ -93,6 +158,7 @@ public sealed class RazorCompiler
         var razorDiagnostics = new List<CompilationDiagnostic>();
         foreach (var item in items)
         {
+            ct.ThrowIfCancellationRequested();
             var document = process(item).GetCSharpDocument();
             trees.Add(Parse(document.GeneratedCode, item.RelativePhysicalPath, ct));
             razorDiagnostics.AddRange(document.Diagnostics.Select(d => sources.Map(d, item.RelativePhysicalPath)));
@@ -170,6 +236,7 @@ public sealed class RazorCompiler
     /// <summary>
     /// Razor replaces what is no identifier in a folder name, but not C# keywords: <c>public/Card.razor</c> would
     /// declare the namespace <c>public</c>. It gets the prefix razor uses for a leading digit: <c>_public</c>.
+    /// The other sources of a namespace hold no keyword: <see cref="CheckRequest"/> refuses it in the root namespace, razor in @namespace.
     /// </summary>
     private sealed class KeywordNamespacePass : IntermediateNodePassBase, IRazorDirectiveClassifierPass
     {
@@ -177,7 +244,7 @@ public sealed class RazorCompiler
         {
             if (documentNode.FindPrimaryNamespace() is { Content: { } content } node)
                 node.Content = string.Join('.', content.Split('.')
-                    .Select(part => SyntaxFacts.GetKeywordKind(part) == SyntaxKind.None ? part : "_" + part));
+                    .Select(part => IsKeyword(part) ? "_" + part : part));
         }
     }
 
