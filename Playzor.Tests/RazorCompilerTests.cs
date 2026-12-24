@@ -57,6 +57,35 @@ public class RazorCompilerTests
         Assert.That(r.Diagnostics.Select(d => d.Code), Has.None.EqualTo("RZ10012"));
     }
 
+    [TestCase("my-pages")]
+    [TestCase("2024")]
+    [TestCase("my pages")]
+    [TestCase("my.pages")]
+    [TestCase("public")]
+    [TestCase("a/default/b-c")]
+    public async Task A_folder_name_that_is_no_identifier_compiles(string folder)
+    {
+        var r = await Compiler.CompileAsync(Request(("__Main.razor", "<Card @ref=\"card\" />\n@code { Card card; }"), (folder + "/Card.razor", "<p>c</p>")));
+        Assert.That(r.Diagnostics.Select(d => d.Code), Is.Empty);
+        Assert.That(r.Succeeded, Is.True);
+    }
+
+    [TestCase("@using Foo\n<Card />")]
+    [TestCase("<Foo.Card />")]
+    public async Task A_component_with_its_own_namespace_can_be_alone_in_its_folder(string main)
+    {
+        var r = await Compiler.CompileAsync(Request(("__Main.razor", main), ("A/Card.razor", "@namespace Foo\n<p>c</p>")));
+        Assert.That(r.Diagnostics.Select(d => d.Code), Is.Empty);
+        Assert.That(TestAssembly.TypeNames(r.Assembly), Does.Contain("Foo.Card"));
+    }
+
+    [Test] public async Task A_folder_without_components_gets_no_using()
+    {
+        var r = await Compiler.CompileAsync(Request(("__Main.razor", "<h1>x</h1>"), ("assets/site.css", "x"), ("my-data/app.json", "{}")));
+        Assert.That(r.Diagnostics.Select(d => d.Code), Is.Empty);   // a using without its namespace is CS0234
+        Assert.That(r.Succeeded, Is.True);
+    }
+
     [Test] public async Task Files_that_are_not_code_are_ignored()
     {
         var r = await Compiler.CompileAsync(Request(("Home.razor", "<h1>x</h1>"), ("app.json", "{ not json"), ("wwwroot/site.css", "x"),

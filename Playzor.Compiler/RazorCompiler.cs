@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Razor.Language;
+using Microsoft.AspNetCore.Razor.Language.Intermediate;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Razor;
@@ -52,7 +53,7 @@ public sealed class RazorCompiler
 
         var fileSystem = new VirtualRazorFileSystem(imports.Select(f => CreateItem(f, request)));
         var items = components.Select(f => CreateItem(f, request)).ToList();
-        var defaultImports = BuildDefaultImports(request, components);
+        var defaultImports = BuildDefaultImports(request, fileSystem, items, ct);
 
         var baseCompilation = CSharpCompilation.Create(
             request.AssemblyName,
@@ -115,23 +116,32 @@ public sealed class RazorCompiler
             // Features that use Roslyn are mandatory for components
             CompilerFeatures.Register(b);
 
+            b.Features.Add(new KeywordNamespacePass());
             b.Features.Add(new CompilationTagHelperFeature());
             b.Features.Add(new DefaultMetadataReferenceFeature { References = references });
         });
 
     /// <summary>
-    /// The usings of the request, and one per folder with components: razor puts those into a sub namespace
-    /// (RootNamespace.Folder), the using makes them available by their short name.
+    /// The usings of the request, and the namespaces of the components in folders: razor puts those into a sub namespace,
+    /// the using makes them available by their short name. Razor is asked for the namespace, because it is not always
+    /// the folder path: a name can be no identifier (my-pages), and @namespace sets any other.
     /// </summary>
-    private static string BuildDefaultImports(CompileRequest request, IEnumerable<SourceFile> components)
+    private static string BuildDefaultImports(
+        CompileRequest request, RazorProjectFileSystem fileSystem, IEnumerable<RazorProjectItem> items, CancellationToken ct)
     {
-        var folders = components
-            .Where(f => f.Path.Contains('/'))
-            .Select(f => f.Path[..f.Path.LastIndexOf('/')].Replace('/', '.'))
-            .Distinct()
-            .Select(folder => $"{request.RootNamespace}.{folder}");
+        var usings = ToImports(request.Usings);
+        var engine = CreateEngine(request, fileSystem, usings, []);
+        var namespaces = new List<string>();
+        foreach (var item in items.Where(i => i.RelativePhysicalPath.Contains('/')))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (engine.ProcessDeclarationOnly(item).GetDocumentIntermediateNode().FindPrimaryNamespace()?.Content is { Length: > 0 } ns)
+                namespaces.Add(ns);
+        }
 
-        return string.Join('\n', request.Usings.Concat(folders).Select(ns => "@using " + ns));
+        return usings + ToImports(namespaces.Distinct());
+
+        static string ToImports(IEnumerable<string> names) => string.Concat(names.Select(ns => $"@using {ns}\n"));
     }
 
     private static RazorProjectItem CreateItem(SourceFile file, CompileRequest request)
@@ -156,6 +166,20 @@ public sealed class RazorCompiler
 
     private static IReadOnlyList<CompilationDiagnostic> Merge(IEnumerable<CompilationDiagnostic> first, IEnumerable<CompilationDiagnostic> second) =>
         first.Concat(second).Distinct().ToList();
+
+    /// <summary>
+    /// Razor replaces what is no identifier in a folder name, but not C# keywords: <c>public/Card.razor</c> would
+    /// declare the namespace <c>public</c>. It gets the prefix razor uses for a leading digit: <c>_public</c>.
+    /// </summary>
+    private sealed class KeywordNamespacePass : IntermediateNodePassBase, IRazorDirectiveClassifierPass
+    {
+        protected override void ExecuteCore(RazorCodeDocument codeDocument, DocumentIntermediateNode documentNode)
+        {
+            if (documentNode.FindPrimaryNamespace() is { Content: { } content } node)
+                node.Content = string.Join('.', content.Split('.')
+                    .Select(part => SyntaxFacts.GetKeywordKind(part) == SyntaxKind.None ? part : "_" + part));
+        }
+    }
 
     /// <summary>A file of the request and the path the engine knows it by: relative, forward slashes.</summary>
     private sealed record SourceFile(string Path, CodeFile File)
