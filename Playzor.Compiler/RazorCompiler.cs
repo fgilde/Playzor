@@ -1,0 +1,165 @@
+using Microsoft.AspNetCore.Razor.Language;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Razor;
+using Playzor.Core;
+
+namespace Playzor.Compiler;
+
+/// <summary>
+/// Compiles razor components and classes to an assembly.
+/// Thread-safe, keeps no state between calls; meant to live as long as its reference source.
+/// </summary>
+public sealed class RazorCompiler
+{
+    private const string UiProviders =
+        "<MudDialogProvider FullWidth=\"true\" MaxWidth=\"MaxWidth.ExtraSmall\" />\n" +
+        "<MudSnackbarProvider/>\n";
+
+    private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Preview);
+
+    private static readonly CSharpCompilationOptions CompilationOptions = new(
+        OutputKind.DynamicallyLinkedLibrary,
+        optimizationLevel: OptimizationLevel.Release,
+        concurrentBuild: !OperatingSystem.IsBrowser(),
+        // Visual Studio disables these two as well
+        specificDiagnosticOptions:
+        [
+            new("CS1701", ReportDiagnostic.Suppress),
+            new("CS1702", ReportDiagnostic.Suppress),
+        ]);
+
+    private static readonly RazorConfiguration Configuration =
+        RazorConfiguration.Create(RazorLanguageVersion.Latest, configurationName: "Blazor", extensions: []);
+
+    private readonly IReferenceSource _references;
+
+    /// <summary>A compiler that resolves types from <paramref name="references"/>.</summary>
+    public RazorCompiler(IReferenceSource references) => _references = references;
+
+    /// <summary>Compiles the files of <paramref name="request"/>. What is wrong with them is in the diagnostics of the result.</summary>
+    public async Task<CompileResult> CompileAsync(CompileRequest request, CancellationToken ct = default) =>
+        (await CompileWithCompilationAsync(request, ct).ConfigureAwait(false)).Result;
+
+    /// <summary>Also hands out the final compilation; null when an error ended the run before it.</summary>
+    internal async Task<(CompileResult Result, CSharpCompilation? Compilation)> CompileWithCompilationAsync(CompileRequest request, CancellationToken ct)
+    {
+        var references = await _references.GetReferencesAsync(ct).ConfigureAwait(false);
+
+        var files = request.Files.Select(f => new SourceFile(NormalizePath(f.Path), f)).ToList();
+        var imports = files.Where(f => f.IsImport).ToList();
+        var components = files.Where(f => f.File.Type == CodeFileType.Razor && !f.IsImport).ToList();
+
+        var fileSystem = new VirtualRazorFileSystem(imports.Select(f => CreateItem(f, request)));
+        var items = components.Select(f => CreateItem(f, request)).ToList();
+        var defaultImports = BuildDefaultImports(request, components);
+
+        var baseCompilation = CSharpCompilation.Create(
+            request.AssemblyName,
+            files.Where(f => f.File.Type == CodeFileType.CSharp).Select(f => Parse(f.File.Content ?? string.Empty, f.Path, ct)),
+            references,
+            CompilationOptions);
+
+        // First pass: only the declarations and no references, so the components can find each other. This mirrors what the build does.
+        var declarationEngine = CreateEngine(request, fileSystem, defaultImports, []);
+        var (declarations, diagnostics) = Generate(baseCompilation, items, declarationEngine.ProcessDeclarationOnly, ct);
+        if (HasErrors(diagnostics))
+            return (new CompileResult(null, diagnostics), null);
+
+        var engine = CreateEngine(request, fileSystem, defaultImports, [.. references, declarations.ToMetadataReference()]);
+        (var compilation, diagnostics) = Generate(baseCompilation, items, engine.Process, ct);
+        if (HasErrors(diagnostics))
+            return (new CompileResult(null, diagnostics), compilation);
+
+        using var stream = new MemoryStream();
+        var emitted = compilation.Emit(stream, cancellationToken: ct);
+        return emitted.Success
+            ? (new CompileResult(stream.ToArray(), diagnostics), compilation)
+            : (new CompileResult(null, Merge(diagnostics, MapErrors(emitted.Diagnostics))), compilation);
+    }
+
+    /// <summary>Adds the code razor generates for the items; the C# is only checked when razor itself found no error.</summary>
+    private static (CSharpCompilation Compilation, IReadOnlyList<CompilationDiagnostic> Diagnostics) Generate(
+        CSharpCompilation compilation,
+        IReadOnlyList<RazorProjectItem> items,
+        Func<RazorProjectItem, RazorCodeDocument> process,
+        CancellationToken ct)
+    {
+        var trees = new List<SyntaxTree>(items.Count);
+        var razorDiagnostics = new List<CompilationDiagnostic>();
+        foreach (var item in items)
+        {
+            var document = process(item).GetCSharpDocument();
+            trees.Add(Parse(document.GeneratedCode, item.RelativePhysicalPath, ct));
+            razorDiagnostics.AddRange(document.Diagnostics.Select(CompilationDiagnostic.FromRazorDiagnostic));
+        }
+
+        compilation = compilation.AddSyntaxTrees(trees);
+        if (HasErrors(razorDiagnostics))
+            return (compilation, Merge(razorDiagnostics, []));
+
+        var csharpDiagnostics = compilation.GetDiagnostics(ct)
+            .Where(d => d.Severity > DiagnosticSeverity.Info)
+            .Select(CompilationDiagnostic.FromCSharpDiagnostic);
+        return (compilation, Merge(csharpDiagnostics, razorDiagnostics));
+    }
+
+    private static RazorProjectEngine CreateEngine(
+        CompileRequest request, RazorProjectFileSystem fileSystem, string defaultImports, IReadOnlyList<MetadataReference> references) =>
+        RazorProjectEngine.Create(Configuration, fileSystem, b =>
+        {
+            b.SetRootNamespace(request.RootNamespace);
+            if (defaultImports.Length > 0)   // razor refuses an empty one
+                b.AddDefaultImports(defaultImports);
+
+            // Features that use Roslyn are mandatory for components
+            CompilerFeatures.Register(b);
+
+            b.Features.Add(new CompilationTagHelperFeature());
+            b.Features.Add(new DefaultMetadataReferenceFeature { References = references });
+        });
+
+    /// <summary>
+    /// The usings of the request, and one per folder with components: razor puts those into a sub namespace
+    /// (RootNamespace.Folder), the using makes them available by their short name.
+    /// </summary>
+    private static string BuildDefaultImports(CompileRequest request, IEnumerable<SourceFile> components)
+    {
+        var folders = components
+            .Where(f => f.Path.Contains('/'))
+            .Select(f => f.Path[..f.Path.LastIndexOf('/')].Replace('/', '.'))
+            .Distinct()
+            .Select(folder => $"{request.RootNamespace}.{folder}");
+
+        return string.Join('\n', request.Usings.Concat(folders).Select(ns => "@using " + ns));
+    }
+
+    private static RazorProjectItem CreateItem(SourceFile file, CompileRequest request)
+    {
+        var content = (file.File.Content ?? string.Empty).Replace("\r", string.Empty);
+        if (request.AddUiProviders && file.Path == CompilerDefaults.MainComponentFilePath)
+            content = UiProviders + content;
+
+        return new VirtualRazorItem(file.Path, content);
+    }
+
+    private static SyntaxTree Parse(string code, string path, CancellationToken ct) =>
+        CSharpSyntaxTree.ParseText(code, ParseOptions, path, cancellationToken: ct);
+
+    private static string NormalizePath(string path) => path.Replace('\\', '/').TrimStart('/');
+
+    private static bool HasErrors(IEnumerable<CompilationDiagnostic> diagnostics) =>
+        diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
+
+    private static IEnumerable<CompilationDiagnostic> MapErrors(IEnumerable<Diagnostic> diagnostics) =>
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(CompilationDiagnostic.FromCSharpDiagnostic);
+
+    private static IReadOnlyList<CompilationDiagnostic> Merge(IEnumerable<CompilationDiagnostic> first, IEnumerable<CompilationDiagnostic> second) =>
+        first.Concat(second).Distinct().ToList();
+
+    /// <summary>A file of the request and the path the engine knows it by: relative, forward slashes.</summary>
+    private sealed record SourceFile(string Path, CodeFile File)
+    {
+        public bool IsImport { get; } = System.IO.Path.GetFileName(Path) == CompilerDefaults.ImportsFileName;
+    }
+}
