@@ -20,6 +20,9 @@ public partial class FileTree
     [Parameter] public string ActivePath { get; set; }
     [Parameter] public bool ShowHiddenFiles { get; set; }
 
+    /// <summary>Path of the file that can be neither renamed nor deleted.</summary>
+    [Parameter] public string MainFile { get; set; } = CoreConstants.MainComponentFilePath;
+
     [Parameter] public EventCallback<string> OnOpen { get; set; }
     [Parameter] public EventCallback<string> OnCreate { get; set; }
     [Parameter] public EventCallback<CodeFile> OnCreateFromTemplate { get; set; }

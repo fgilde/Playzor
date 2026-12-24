@@ -34,7 +34,7 @@
                     <div class="d-flex align-center flex-grow-1" style="min-width:0">
                         <MudText Typo="Typo.body2" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@context.Text</MudText>
                         <MudSpacer />
-                        @if (context.Value != null && context.Value != CoreConstants.MainComponentFilePath)
+                        @if (context.Value != null && context.Value != MainFile)
                         {
                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.DriveFileRenameOutline" OnClick="@(() => PromptRename(context.Value))" title="@L["Rename"]" />
                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Delete" OnClick="@(() => ConfirmDelete(context.Value))" title="@L["Delete"]" />

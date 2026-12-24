@@ -99,7 +99,7 @@ internal sealed class EditorHost : IAsyncDisposable
             services.AddSingleton(store);
         var host = new EditorHost(services.BuildServiceProvider()) { Js = js };
         js.Answers[PlayzorJs.Editor.GetValues] = _ => new Dictionary<string, string>(host.Monaco);
-        js.Answers[PlayzorJs.Editor.SetValue] = args =>
+        js.Answers[PlayzorJs.Editor.SetValue] = js.Answers[PlayzorJs.Editor.ApplyValue] = args =>
         {
             if (host.Monaco.ContainsKey((string)args[0])) host.Monaco[(string)args[0]] = (string)args[1];
             return null;

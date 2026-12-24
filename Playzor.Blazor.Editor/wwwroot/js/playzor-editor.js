@@ -285,6 +285,38 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
                 _pending.set(id, value);
             }
         },
+        /**
+         * A text from outside for an editor the user may be typing in: one edit over the whole model instead of
+         * setValue, so the undo history stays (ctrl+z brings the text before back) and the caret and the scroll
+         * position stay where the new text has them.
+         */
+        applyValue: function (id, value) {
+            const editor = _get(id);
+            if (!editor) {
+                _pending.set(id, value);
+                return;
+            }
+
+            // monaco keeps a byte order mark out of the text on setValue only; in an edit it would be a character
+            const text = (value ?? '').replace(/^\uFEFF/, '');
+            const model = editor.getModel();
+            if (model.getValue() === text) { return; }
+
+            const selections = editor.getSelections();
+            const scrollTop = editor.getScrollTop();
+            const scrollLeft = editor.getScrollLeft();
+            model.pushStackElement(); // an undo step of its own, not merged with what was typed last
+            const applied = editor.executeEdits('playzor-apply', [{ range: model.getFullModelRange(), text: text, forceMoveMarkers: true }], selections ?? undefined);
+            model.pushStackElement();
+            if (!applied) {
+                // a read only editor takes no edits, and has no typing to keep
+                editor.setValue(text);
+                return;
+            }
+
+            editor.setScrollTop(scrollTop);
+            editor.setScrollLeft(scrollLeft);
+        },
         /** For an editor that is still loading; one that is up keeps what the user typed. */
         setPendingValue: function (id, value) {
             if (!_get(id)) { _pending.set(id, value); }

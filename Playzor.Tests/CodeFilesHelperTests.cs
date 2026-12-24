@@ -8,6 +8,18 @@ namespace Playzor.Tests;
 [TestFixture]
 public class CodeFilesHelperTests
 {
+    [TestCase("a.css", "l1\nl2", "\uFEFFl1\r\nl2", true)]
+    [TestCase("a.css", null, "", true)]
+    [TestCase("a.css", "a", "a ", false)]
+    [TestCase("a.css", "a", "A", false)]
+    [TestCase("a.razor", "<b/>\n@code\n{\n}", "<b/>\r\n@code {\r\n}", true)]
+    [TestCase("a.css", "@code\n{", "@code {", false, Description = "only a razor file is rewritten by its editor")]
+    public void The_same_text_is_what_the_editor_does_not_tell_apart(string path, string left, string right, bool same)
+    {
+        Assert.That(CodeFilesHelper.IsSameText(path, left, right), Is.EqualTo(same));
+        Assert.That(CodeFilesHelper.IsSameText(path, right, left), Is.EqualTo(same));
+    }
+
     [TestCase("__Main.razor", "__Main.razor")]
     [TestCase("Components/Header.razor", "Components/Header.razor")]
     [TestCase(@"Components\Header.razor", "Components/Header.razor")]

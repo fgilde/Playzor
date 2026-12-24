@@ -77,6 +77,38 @@ public class FileChangeTrackerTests
         Assert.That(tracker.Take([file]).Saved.Single().Content, Is.EqualTo("3"));
     }
 
+    [Test] public void A_file_stored_outside_is_not_reported_and_the_others_are()
+    {
+        var tracker = Tracker(F("a.css", "a"), F("b.css", "b"));
+        tracker.Stored(F("a.css", "x"));
+        tracker.Stored(F("new.css", null));
+        var (saved, deleted) = tracker.Take([F("a.css", "x"), F("b.css", "typed"), F("new.css", "")]);
+        Assert.That(saved.Select(f => f.Path), Is.EqualTo(new[] { "b.css" }));
+        Assert.That(deleted, Is.Empty);
+    }
+
+    [Test] public void A_file_gone_outside_is_not_reported_as_deleted_and_is_new_when_it_comes_back()
+    {
+        var tracker = Tracker(F("a.css", "a"), F("b.css", "b"));
+        tracker.Gone("a.css");
+        tracker.Gone("never.css");
+        Assert.That(tracker.Take([F("b.css", "b")]).Deleted, Is.Empty);
+        Assert.That(tracker.Take([F("a.css", "a"), F("b.css", "b")]).Saved.Select(f => f.Path), Is.EqualTo(new[] { "a.css" }));
+    }
+
+    [Test] public void A_failed_file_that_is_stored_or_gone_outside_is_not_reported_again()
+    {
+        var tracker = Tracker(F("a.css", "a"), F("b.css", "b"));
+        tracker.Take([F("a.css", "a1")]);
+        tracker.Failed("a.css");
+        tracker.Failed("b.css");
+        tracker.Stored(F("a.css", "a1"));
+        tracker.Gone("b.css");
+        var (saved, deleted) = tracker.Take([F("a.css", "a1")]);
+        Assert.That(saved, Is.Empty);
+        Assert.That(deleted, Is.Empty);
+    }
+
     /// <summary>Monaco drops the byte order mark, unifies line ends, and CodeEditor joins "@code" with its brace.</summary>
     [Test] public void What_only_the_editor_rewrote_is_not_a_change()
     {

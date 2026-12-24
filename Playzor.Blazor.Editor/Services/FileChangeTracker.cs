@@ -1,4 +1,3 @@
-using Playzor.Blazor.Editor.Components;
 using Playzor.Core;
 
 namespace Playzor.Blazor.Editor.Services;
@@ -14,12 +13,19 @@ internal sealed class FileChangeTracker
     {
         _reported.Clear();
         foreach (var file in baseline)
-            _reported[file.Path] = Text(file);
+            Stored(file);
     }
 
+    /// <summary>The host has this file with this text, whatever it had before: it is not reported until it changes.</summary>
+    internal void Stored(CodeFile file) => _reported[file.Path] = file.Content ?? string.Empty;
+
+    /// <summary>The host has no such file, whatever it had before: no deletion is reported.</summary>
+    internal void Gone(string path) => _reported.Remove(path);
+
     /// <summary>
-    /// What changed since the last call, and remembers it as reported. Null content equals empty content.
-    /// The files are copies, so later edits do not reach a host that is still storing them.
+    /// What changed since the last call, and remembers it as reported. Texts are compared by
+    /// <see cref="CodeFilesHelper.IsSameText"/>. The files are copies, so later edits do not reach a host that is
+    /// still storing them.
     /// </summary>
     internal (IReadOnlyList<CodeFile> Saved, IReadOnlyList<string> Deleted) Take(IEnumerable<CodeFile> current)
     {
@@ -28,10 +34,9 @@ internal sealed class FileChangeTracker
         foreach (var file in current)
         {
             gone.Remove(file.Path);
-            var text = Text(file);
-            if (_reported.TryGetValue(file.Path, out var reported) && reported == text) continue;
+            if (_reported.TryGetValue(file.Path, out var reported) && reported != null && IsSameText(file, reported)) continue;
 
-            _reported[file.Path] = text;
+            Stored(file);
             saved.Add(new CodeFile { Path = file.Path, Content = file.Content });
         }
 
@@ -44,14 +49,5 @@ internal sealed class FileChangeTracker
     internal void Failed(string path) => _reported[path] = null;
 
     /// <summary>Whether an editor that holds this text shows the file.</summary>
-    internal static bool IsSameText(CodeFile file, string shown) => Text(file) == Text(new CodeFile { Path = file.Path, Content = shown });
-
-    /// <summary>
-    /// The content without what the editor rewrites on its own: monaco drops the byte order mark and unifies
-    /// the line ends, <see cref="CodeEditor"/> joins "@code" with its brace.
-    /// </summary>
-    private static string Text(CodeFile file)
-    {
-        return CodeEditor.TextToShow(file).TrimStart('\uFEFF').Replace("\r\n", "\n");
-    }
+    internal static bool IsSameText(CodeFile file, string shown) => CodeFilesHelper.IsSameText(file.Path, file.Content, shown);
 }

@@ -14,6 +14,7 @@ using MudBlazor.Extensions.Helper;
 using MudBlazor.Extensions.Options;
 using MudBlazor.Extensions.Services;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Nextended.Blazor.Models;
 using Nextended.Core.Extensions;
 using Playzor.Blazor.Editor.Services;
@@ -89,6 +90,16 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     [Parameter]
     public EventCallback<string> OnFileDeleted { get; set; }
+
+    /// <summary>
+    /// Path of the file whose tab is always open and that can be neither renamed nor deleted in the file tree. Read
+    /// once, when the editor starts. With another value than the default no <c>__Main.razor</c> is added to the
+    /// files. A main file that is not among the files has its tab all the same, empty: no file is made for it until
+    /// something is typed there. The compiler in the browser knows <c>__Main.razor</c> only; another main file is
+    /// for a host that compiles with <see cref="CompileHandler"/>.
+    /// </summary>
+    [Parameter]
+    public string MainFile { get; set; } = CoreConstants.MainComponentFilePath;
 
     /// <summary>Content of the main file for a fresh session.</summary>
     [Parameter]
@@ -174,8 +185,20 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     public string StateKey { get; set; }
 
     /// <summary>
+    /// Keeps the dock layout in local storage under <see cref="StateKey"/> and starts with it, also when
+    /// <see cref="PersistState"/> is off and when <see cref="Files"/> is set. Only the layout: never the content of a
+    /// file, and not the tabs of files other than the main one, so sessions with other files can share it. A stored
+    /// layout that cannot be read, or whose panels are not those the editor shows (<see cref="Panels"/>), is not
+    /// used; a layout in which a panel is closed is not remembered, the one before stays.
+    /// </summary>
+    [Parameter]
+    public bool RememberLayout { get; set; }
+
+    /// <summary>
     /// Dock layout to start with. Overrides a stored layout, and when it is null the editor uses
     /// its own default (files and editor side by side, errors and console below, preview right).
+    /// With <see cref="RememberLayout"/> the remembered layout comes first: this one is then the first layout and
+    /// the one <see cref="ResetLayoutAsync"/> brings back.
     /// </summary>
     [Parameter]
     public string InitialLayoutJson { get; set; }
@@ -324,7 +347,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
             EnsureMainComponent();
             EnsureReferenceFile();
-            _activeCodeFile = GetFile(CoreConstants.MainComponentFilePath) ?? CodeFiles.Values.FirstOrDefault();
+            _blankMain = null; // what was typed into the tab of a main file that was none belongs to the files before
+            _activeCodeFile = MainOrBlank;
             CodeFileNames = GetCodeFileNames();
             ShowFilesInEditors();
             StateHasChanged();
@@ -342,6 +366,120 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         _packagesKnown = true;
         StateHasChanged();
         return true;
+    }
+
+    /// <summary>
+    /// Shows a text that comes from outside, for example what somebody else stored: the file gets it, an open editor
+    /// of the file shows it with caret, scroll position and undo history kept, and it counts as stored, so neither
+    /// <see cref="OnFileSaved"/> nor <see cref="FilesChanged"/> is raised for it. A file the editor does not have is
+    /// added; no tab is opened for it. The call waits for a report to the host that is under way (called from a
+    /// handler of that report it does not wait) and, while the editor starts, for its files.
+    /// </summary>
+    /// <param name="file">Path and text; the editor keeps a copy.</param>
+    /// <param name="expected">
+    /// The text the caller thinks the editor holds, compared by <see cref="CodeFilesHelper.IsSameText"/>; a file that
+    /// is not there holds the empty text. Null: applied whatever the editor holds.
+    /// </param>
+    /// <returns>
+    /// False, and nothing changed: the editor holds a text other than <paramref name="expected"/> (somebody typed
+    /// meanwhile), or the session was replaced or is being replaced (<see cref="SetFilesAsync"/>, an upload, a
+    /// sample), or the editor is disposed.
+    /// </returns>
+    public Task<bool> ApplyFileAsync(CodeFile file, string expected = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentException.ThrowIfNullOrEmpty(file.Path, nameof(file));
+
+        var (path, text) = (file.Path, file.Content);
+        return ChangeFromOutsideAsync(() =>
+        {
+            var held = FileOfTab(path);
+            if (expected != null && !CodeFilesHelper.IsSameText(path, GetFile(path)?.Content, expected)) return false;
+
+            // the editors first: when the script fails, nothing has changed and nothing counts as stored
+            var applied = new CodeFile { Path = path, Content = text };
+            foreach (var (domId, shown, content) in LiveEditors())
+            {
+                if (ReferenceEquals(shown, held) && !FileChangeTracker.IsSameText(applied, content))
+                    JsRuntime.InvokeVoid(PlayzorJs.Editor.ApplyValue, domId, CodeEditor.TextToShow(applied));
+            }
+
+            // the file as it is, when there is one: the active file and the open tabs point to it
+            held ??= applied;
+            held.Content = text;
+            CodeFiles[path] = held;
+            _fileReports.Stored(held);
+            return true;
+        });
+    }
+
+    /// <summary>
+    /// Takes a file out that was deleted outside: its tab closes, and neither <see cref="OnFileDeleted"/> nor
+    /// <see cref="FilesChanged"/> is raised for it. The tab of <see cref="MainFile"/> stays, empty; the file is then
+    /// in no <see cref="GetFiles"/> and in no report until something is typed into it. A file the editor does not
+    /// have is gone already: true. It waits as <see cref="ApplyFileAsync"/> does.
+    /// </summary>
+    /// <param name="path">Path of the file.</param>
+    /// <param name="expected">The text the caller thinks the editor holds; null: removed whatever the editor holds.</param>
+    /// <returns>False, and nothing changed: as <see cref="ApplyFileAsync"/>.</returns>
+    public Task<bool> RemoveFileAsync(string path, string expected = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+
+        return ChangeFromOutsideAsync(() =>
+        {
+            var file = GetFile(path);
+            if (file != null && expected != null && !CodeFilesHelper.IsSameText(path, file.Content, expected)) return false;
+
+            if (path == _mainFile)
+            {
+                foreach (var (domId, shown, content) in LiveEditors())
+                {
+                    if (shown.Path == path && !string.IsNullOrEmpty(content))
+                        JsRuntime.InvokeVoid(PlayzorJs.Editor.ApplyValue, domId, string.Empty);
+                }
+
+                CodeFiles.Remove(path);
+                _blankMain = null;
+                if (_activeCodeFile?.Path == path) _activeCodeFile = MainOrBlank;
+            }
+            else
+            {
+                CodeFiles.Remove(path);
+                _editorDomIds.Remove(path); // see HandleDeleteFileAsync
+                var idx = _openFiles.IndexOf(path);
+                if (idx >= 0) _openFiles[idx] = null;
+                if (_activeCodeFile?.Path == path) Activate(MainOrBlank);
+            }
+
+            _fileReports.Gone(path);
+            return true;
+        });
+    }
+
+    /// <summary>
+    /// A change of one file that comes from the host, in the queue of the reports to it: nothing is typed, saved or
+    /// reported between what <paramref name="change"/> compares and what it sets.
+    /// </summary>
+    /// <param name="change">Runs with the text of the editors collected, and without waiting for anything.</param>
+    private async Task<bool> ChangeFromOutsideAsync(Func<bool> change)
+    {
+        // meant for the files of now: a replacement that is under way, or that comes while this waits, takes them away
+        if (ReplacingSession) return false;
+        var replacement = _replacements;
+
+        await _filesKnown.Task; // as a run: the start has the files first
+        return await _fileReports.ApplyAsync(() =>
+        {
+            if (_disposed || replacement != _replacements) return false;
+
+            CollectAllEditorContent();
+            if (!change()) return false;
+
+            CodeFileNames = GetCodeFileNames();
+            StateHasChanged(); // an editor that is still loading takes the text as its start
+            return true;
+        });
     }
 
     /// <summary>Compiles the current files and reloads the preview. Bound to the run button and ctrl+s.</summary>
@@ -393,6 +531,24 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     private bool _nuGetEnabled = true;
 
+    private string _mainFile = CoreConstants.MainComponentFilePath; // MainFile as the start found it
+    private CodeFile _blankMain;
+
+    /// <summary>
+    /// The main file, or what its tab holds while there is none: no text, and no file of the session until
+    /// <see cref="CollectAllEditorContent"/> finds something typed there.
+    /// </summary>
+    private CodeFile MainOrBlank => GetFile(_mainFile) ?? (_blankMain ??= new CodeFile { Path = _mainFile, Content = string.Empty });
+
+    /// <summary>The file a tab shows: the main tab has one also while there is no main file.</summary>
+    private CodeFile FileOfTab(string path) => path == _mainFile ? MainOrBlank : GetFile(path);
+
+    /// <summary>What the select of small screens offers: they have no tabs, so the main file is there also while it is none.</summary>
+    private IEnumerable<string> MobileFileNames => CodeFiles.ContainsKey(_mainFile) ? CodeFileNames : CodeFileNames.Prepend(_mainFile);
+
+    /// <summary>The files are being replaced (<see cref="ReplaceSessionAsync"/>); the start is no replacement.</summary>
+    private bool ReplacingSession => _swappingFiles > (_sessionKnown ? 0 : 1);
+
     private readonly HostCompile _hostCompile = new();
     private readonly FileReports _fileReports = new();
     private IReadOnlyList<CodeFile> _hostFiles; // set by the host, not yet the session
@@ -415,7 +571,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private string PreviewFrameId => $"{Id}-preview";
     private string MobileEditorId => $"{Id}-mobile";
     private string EditorTheme => DarkMode ? "vs-dark" : "default";
-    private static string MainEditorPanelId => EditorPanelId(CoreConstants.MainComponentFilePath);
+    private string MainEditorPanelId => EditorPanelId(_mainFile);
     private int ErrorsCount => Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
     private int WarningsCount => Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Warning);
 
@@ -477,6 +633,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         // before the first await: whatever the host sets from here on wins over what the start still finds
         var replacements = _replacements;
         _lastFilesParameter = Files;
+        if (!string.IsNullOrWhiteSpace(MainFile))
+            _mainFile = MainFile;
         _nuGetEnabled = Services.GetService<PlayzorCompilerOptions>()?.NuGetEnabled != false;
         if (_nuGetEnabled) // now, the container may be gone when the start gets to its lookup
             _packageSearch = Services.GetRequiredService<NuGetPackageSearcher>();
@@ -498,6 +656,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             }
         }
 
+        var remembered = RememberLayout ? await ReadRememberedLayoutAsync() : null;
         var restored = await LoadStateAsync(replacements);
         EnsureMainComponent();
 
@@ -506,10 +665,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             // the default layout knows the fixed panels only, so restored editor tabs would end up
             // without a dock panel — they belong to a stored layout
             _openFiles.Clear();
-            _initialLayoutJson = InitialLayoutJson ?? BuildDefaultLayoutJson();
+            _initialLayoutJson = remembered ?? InitialLayoutJson ?? BuildDefaultLayoutJson();
         }
 
-        _activeCodeFile ??= GetFile(CoreConstants.MainComponentFilePath) ?? CodeFiles.Values.FirstOrDefault();
+        _activeCodeFile ??= MainOrBlank;
         EnsureReferenceFile();
         CodeFileNames = GetCodeFileNames();
         _swappingFiles--;
@@ -625,7 +784,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                 return false;
 
             var openFiles = (await Storage.GetItemAsync<List<string>>(_keys.OpenFiles) ?? new List<string>())
-                .Where(f => f != null && f != CoreConstants.MainComponentFilePath && stored.ContainsKey(f))
+                .Where(f => f != null && f != _mainFile && stored.ContainsKey(f))
                 .Distinct()
                 .ToList();
 
@@ -715,9 +874,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                     Console.WriteLine(e.Message);
                 });
 
+    /// <summary>Adds the default main file when it is missing. Another <see cref="MainFile"/> is the host's: no file is made for it.</summary>
     private void EnsureMainComponent()
     {
-        if (!CodeFiles.ContainsKey(CoreConstants.MainComponentFilePath))
+        if (_mainFile == CoreConstants.MainComponentFilePath && !CodeFiles.ContainsKey(CoreConstants.MainComponentFilePath))
         {
             CodeFiles[CoreConstants.MainComponentFilePath] = new CodeFile
             {
@@ -737,7 +897,13 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (_swappingFiles > 0) return; // the text is that of the files on their way out
 
         foreach (var (_, file, content) in LiveEditors())
+        {
             file.Content = content;
+
+            // the tab of a main file that is none: a file with the first character
+            if (file.Path == _mainFile && !string.IsNullOrEmpty(content) && CodeFiles.TryAdd(_mainFile, file))
+                CodeFileNames = GetCodeFileNames();
+        }
     }
 
     /// <summary>
@@ -771,7 +937,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         foreach (var (domId, content) in values ?? new Dictionary<string, string>())
         {
-            var file = domId == MobileEditorId ? _activeCodeFile : GetFile(_editorDomIds.FirstOrDefault(kv => kv.Value == domId).Key);
+            var file = domId == MobileEditorId ? _activeCodeFile : FileOfTab(_editorDomIds.FirstOrDefault(kv => kv.Value == domId).Key);
             if (file != null)
                 editors.Add((domId, file, content));
         }
@@ -1004,7 +1170,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         Activate(file);
 
-        if (path != CoreConstants.MainComponentFilePath && !_openFiles.Contains(path))
+        if (path != _mainFile && !_openFiles.Contains(path))
         {
             _openFiles.Add(path);
             StateHasChanged();
@@ -1025,8 +1191,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private void OpenFileMobile(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !CodeFiles.TryGetValue(path, out var file)) return;
-        Activate(file);
+        if (FileOfTab(path) is { } file)
+            Activate(file);
     }
 
     private async Task HandleCreateFileAsync(string path)
@@ -1045,7 +1211,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task HandleRenameFileAsync((string OldPath, string NewPath) rename)
     {
-        if (rename.OldPath == CoreConstants.MainComponentFilePath) return;
+        if (rename.OldPath == _mainFile) return;
         if (!CodeFiles.TryGetValue(rename.OldPath, out var oldFile)) return;
 
         CollectAllEditorContent();
@@ -1068,14 +1234,14 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task HandleDeleteFileAsync(string path)
     {
-        if (path == CoreConstants.MainComponentFilePath) return;
+        if (path == _mainFile) return;
 
         CodeFiles.Remove(path);
         // a new file of this name gets an id of its own, so the text of the old editor cannot reach it
         _editorDomIds.Remove(path);
         var idx = _openFiles.IndexOf(path);
         if (idx >= 0) _openFiles[idx] = null;
-        if (_activeCodeFile?.Path == path) Activate(GetFile(CoreConstants.MainComponentFilePath));
+        if (_activeCodeFile?.Path == path) Activate(MainOrBlank);
 
         CodeFileNames = GetCodeFileNames();
         await SaveStateAsync();
@@ -1083,7 +1249,11 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private CodeFile AddCodeFile(CodeFile codeFile)
     {
-        CodeFiles.TryAdd(codeFile.Path, codeFile);
+        // a main file that was none has its tab already: what was typed there is the file, and an empty tab shows the new one
+        if (codeFile.Path == _mainFile)
+            CollectAllEditorContent();
+        if (CodeFiles.TryAdd(codeFile.Path, codeFile) && codeFile.Path == _mainFile)
+            ShowFilesInEditors();
         CodeFileNames = GetCodeFileNames();
         _ = SaveStateAsync();
         return codeFile;
@@ -1095,7 +1265,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (_openFiles.Count == 0) return;
         _openFiles.Clear();
         // the main file keeps its editor; ids are not used twice, an old editor may live a moment longer
-        foreach (var path in _editorDomIds.Keys.Where(p => p != CoreConstants.MainComponentFilePath).ToList())
+        foreach (var path in _editorDomIds.Keys.Where(p => p != _mainFile).ToList())
             _editorDomIds.Remove(path);
         StateHasChanged();
         await Task.Delay(60); // let dispose-signals reach the dock before new content renders
@@ -1542,7 +1712,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private void HandleActivePanelChanged(string panelId)
     {
-        if (panelId?.StartsWith("ed:") == true && CodeFiles.TryGetValue(panelId[3..], out var file))
+        if (panelId?.StartsWith("ed:") == true && FileOfTab(panelId[3..]) is { } file)
             Activate(file);
         EnsureEditorAlive(panelId);
     }
@@ -1567,17 +1737,116 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task PersistLayoutAsync()
     {
-        if (_dock == null || !PersistState) return;
+        if (_dock == null || !(PersistState || RememberLayout)) return;
         try
         {
             var json = await _dock.SaveLayoutAsync();
             if (!string.IsNullOrWhiteSpace(json) && json != "{}")
-                await Storage.SetItemAsStringAsync(_keys.Layout, json);
+                await StoreLayoutAsync(json);
         }
         catch
         {
             // layout persistence is best effort
         }
+    }
+
+    /// <summary>Stores a layout of the dock: with the session as it is, and for <see cref="RememberLayout"/> without its files.</summary>
+    private async Task StoreLayoutAsync(string json)
+    {
+        if (PersistState)
+            await Storage.SetItemAsStringAsync(_keys.Layout, json);
+        if (RememberLayout && WithMainPanelAs(json, MainEditorPanelId, RememberedMainPanelId) is { } remembered)
+            await Storage.SetItemAsStringAsync(_keys.RememberedLayout, remembered);
+    }
+
+    /// <summary>The layout <see cref="RememberLayout"/> stored, for the main file of this session; null when there is none to use.</summary>
+    private async Task<string> ReadRememberedLayoutAsync()
+    {
+        try
+        {
+            return WithMainPanelAs(await Storage.GetItemAsStringAsync(_keys.RememberedLayout), RememberedMainPanelId, MainEditorPanelId);
+        }
+        catch
+        {
+            return null; // no storage: start as without it
+        }
+    }
+
+    /// <summary>The main tab in a remembered layout, whatever the main file of the session is called.</summary>
+    private const string RememberedMainPanelId = "ed:main";
+
+    /// <summary>
+    /// A dock layout for sessions with other files: the tabs of the files are taken out, groups they leave empty
+    /// too, and the main tab goes from one id to the other. Used in both directions, to remember a layout and to
+    /// start with a remembered one.
+    /// </summary>
+    /// <returns>
+    /// Null for a layout that is none of this editor's: it cannot be read, has no main tab, lacks a panel the
+    /// editor shows from the start (one the user closed counts), or has a panel the editor does not show, which
+    /// the dock could fill with nothing.
+    /// </returns>
+    private string WithMainPanelAs(string layoutJson, string from, string to)
+    {
+        JObject layout;
+        try
+        {
+            layout = JObject.Parse(layoutJson);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (layout["panels"] is not JObject panels || layout["grid"]?["root"] is not JObject)
+            return null;
+
+        var fileTabs = panels.Properties().Select(p => p.Name).Where(id => id.StartsWith("ed:") && id != from).ToHashSet();
+        foreach (var id in fileTabs)
+            panels.Remove(id);
+
+        // the packages panel is opened on demand, the others are there from the start
+        var shown = AvailablePanels.Select(p => p.Key).ToHashSet();
+        if (panels[from] is not JObject main
+            || shown.Any(id => panels[id] == null && StaticPanels[id].Panel != PlayzorPanels.Packages)
+            || panels.Properties().Any(p => p.Name != from && !shown.Contains(p.Name)))
+            return null;
+
+        // the main tab by its other name; its title is the name of a file, which a remembered layout does not keep
+        panels.Remove(from);
+        foreach (var property in main.Properties().Where(p => p.Value.Type == JTokenType.String && (string)p.Value == from).ToList())
+            property.Value = to;
+        if (to == RememberedMainPanelId)
+            main.Remove("title");
+        else
+            main["title"] = FileTitle(_mainFile);
+        panels[to] = main;
+
+        var hasMain = false;
+        var emptied = new HashSet<string>();
+        foreach (var group in layout.Descendants().OfType<JObject>().Where(o => o["views"] is JArray).ToList())
+        {
+            var views = group["views"].Select(v => (string)v).Where(v => !fileTabs.Contains(v)).Select(v => v == from ? to : v).ToList();
+            hasMain |= views.Contains(to);
+            group["views"] = new JArray(views);
+            if ((string)group["activeView"] is { } active)
+                group["activeView"] = active == from ? to : fileTabs.Contains(active) ? views.FirstOrDefault() : active;
+            if (views.Count > 0) continue;
+
+            // a group that held tabs of files only: out of the grid, and so is a branch it was alone in
+            emptied.Add((string)group["id"]);
+            var node = group.Parent?.Parent as JObject;
+            while (node?.Parent is JArray siblings)
+            {
+                node.Remove();
+                if (siblings.Count > 0) break;
+                node = siblings.Parent?.Parent as JObject;
+            }
+        }
+
+        if (!hasMain) return null;
+        if (emptied.Contains((string)layout["activeGroup"]))
+            layout.Remove("activeGroup");
+        return layout.ToString(Formatting.None);
     }
 
     private async Task LoadNamedLayoutsAsync()
@@ -1626,7 +1895,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             _restoringLayout = false;
         }
 
-        if (persist && PersistState) await Storage.SetItemAsStringAsync(_keys.Layout, json);
+        if (persist) await StoreLayoutAsync(json);
         await RefreshOpenPanelsAsync();
     }
 
@@ -1645,6 +1914,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             await Storage.RemoveItemAsync(_keys.Layout);
             await Storage.RemoveItemAsync(_keys.OpenFiles);
         }
+
+        if (RememberLayout)
+            await Storage.RemoveItemAsync(_keys.RememberedLayout);
 
         CollectAllEditorContent();
         // extra editor tabs have to go before the restore: the default layout has no panel for them
@@ -1674,7 +1946,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         var panels = new Dictionary<string, object>
         {
-            [MainEditorPanelId] = Panel(MainEditorPanelId, CoreConstants.MainComponentFilePath)
+            [MainEditorPanelId] = Panel(MainEditorPanelId, FileTitle(_mainFile))
         };
 
         var bottomViews = new List<string>();

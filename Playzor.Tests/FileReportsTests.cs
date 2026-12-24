@@ -123,6 +123,94 @@ public class FileReportsTests
     }
 
     [Test]
+    public async Task A_change_from_outside_waits_for_the_report_under_way_and_for_those_asked_before_it()
+    {
+        var slow = new TaskCompletionSource();
+        _answer = what => what == "a=a1" ? slow.Task : Task.CompletedTask;
+        var first = ReportAsync(F("a", "a1"), F("b", "b0"));
+        var second = ReportAsync(F("a", "a1"), F("b", "b1"));
+        var change = _reports.ApplyAsync(() =>
+        {
+            _events.Add("change");
+            _files = [F("a", "a1"), F("b", "b2")];
+            _reports.Stored(_files[1]);
+            return true;
+        });
+        var third = _reports.RunAsync(() => _files, f => Told($"{f.Path}={f.Content}"), p => Told($"-{p}"), (path, _) => _failed.Add(path));
+        Assert.That(_events, Is.EqualTo(new[] { "a=a1" }));
+
+        slow.SetResult();
+        await Task.WhenAll(first, second, third);
+        Assert.That(await change, Is.True);
+        Assert.That(_events, Is.EqualTo(new[] { "a=a1", "b=b1", "change" }), "in the order they were asked; what the change stored is not told");
+    }
+
+    [Test]
+    public async Task A_change_from_outside_in_a_handler_does_not_wait_for_itself()
+    {
+        var changed = false;
+        _answer = async what => changed |= what == "a=a1" && await _reports.ApplyAsync(() => true);
+        await ReportAsync(F("a", "a1"), F("b", "b0")).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(changed, Is.True);
+        Assert.That(await _reports.ApplyAsync(() => false), Is.False, "and the next one has its turn");
+    }
+
+    [Test]
+    public async Task What_a_handler_stores_from_outside_is_not_told_by_the_report_that_runs()
+    {
+        // the report has two deletions and two changed files on its list; the handler of the first deletion says
+        // the host has other news of the second and of b
+        var back = "";
+        _answer = what =>
+        {
+            if (_events.Count > 1) return Task.CompletedTask;
+            back = what == "-c" ? "d" : "c";
+            return _reports.ApplyAsync(() =>
+            {
+                _reports.Stored(F(back, "back"));
+                _reports.Stored(F("b", "of the host"));
+                return true;
+            });
+        };
+        _reports.Reset([F("a", "a0"), F("b", "b0"), F("c", "c0"), F("d", "d0")]);
+        await ReportAsync(F("a", "a1"), F("b", "typed"));
+        Assert.That(_events, Is.EqualTo(new[] { back == "d" ? "-c" : "-d", "a=a1" }));
+
+        _answer = _ => Task.CompletedTask;
+        await ReportAsync(F("a", "a1"), F("b", "of the host"), F(back, "back"));
+        Assert.That(_events, Has.Count.EqualTo(2));
+        await ReportAsync(F("a", "a1"), F("b", "typed again"), F(back, "back"));
+        Assert.That(_events.Last(), Is.EqualTo("b=typed again"), "what is typed afterwards is told");
+        Assert.That(_events, Has.Count.EqualTo(3));
+    }
+
+    [Test]
+    public async Task What_a_handler_takes_out_from_outside_is_not_told_by_the_report_that_runs()
+    {
+        _answer = what => what == "a=a1" ? _reports.ApplyAsync(() => { _reports.Gone("b"); return true; }) : Task.CompletedTask;
+        await ReportAsync(F("a", "a1"), F("b", "typed"));
+        await ReportAsync(F("a", "a1"));
+        Assert.That(_events, Is.EqualTo(new[] { "a=a1" }), "neither saved nor deleted");
+    }
+
+    [Test]
+    public async Task A_file_that_failed_and_is_then_stored_from_outside_is_not_asked_again()
+    {
+        _answer = async what =>
+        {
+            await Task.Yield();
+            if (what == "a=a1") throw new InvalidOperationException();
+            if (what == "b=b1") await _reports.ApplyAsync(() => { _reports.Stored(F("a", "a1")); return true; });
+        };
+        await ReportAsync(F("a", "a1"), F("b", "b1"));
+        Assert.That(_failed, Is.EqualTo(new[] { "a" }));
+
+        _answer = _ => Task.CompletedTask;
+        await ReportAsync(_files);
+        Assert.That(_events, Is.EqualTo(new[] { "a=a1", "b=b1" }));
+    }
+
+    [Test]
     public async Task A_failing_handler_that_saves_itself_is_not_asked_forever()
     {
         _answer = async _ => { await Task.Yield(); await ReportAsync(_files); throw new InvalidOperationException(); };

@@ -7,6 +7,7 @@
     using System.Linq;
     using System.Text;
     using System.Threading.Tasks;
+    using Playzor.Blazor.Editor.Components;
     using Playzor.Core;
     using Microsoft.AspNetCore.WebUtilities;
 
@@ -57,6 +58,23 @@
                 _ => "plaintext"
             };
         }
+
+        /// <summary>
+        /// Whether two texts of a file are the same to the editor. A byte order mark, "\r\n" against "\n" and, in a
+        /// razor file, the line break between "@code" and its brace make no difference: the editor rewrites them on
+        /// its own. Null equals empty.
+        /// </summary>
+        /// <param name="path">Path of the file; its extension says whether it is a razor file.</param>
+        /// <param name="left">One text.</param>
+        /// <param name="right">The other text.</param>
+        public static bool IsSameText(string path, string left, string right) => ShownText(path, left) == ShownText(path, right);
+
+        /// <summary>
+        /// The text without what the editor rewrites: monaco drops the byte order mark and unifies the line ends,
+        /// <see cref="CodeEditor"/> joins "@code" with its brace.
+        /// </summary>
+        private static string ShownText(string path, string content)
+            => CodeEditor.TextToShow(new CodeFile { Path = path, Content = content }).TrimStart('\uFEFF').Replace("\r\n", "\n");
 
         private static bool IsTextFile(string path) => new CodeFile { Path = path }.Type == CodeFileType.Text;
 

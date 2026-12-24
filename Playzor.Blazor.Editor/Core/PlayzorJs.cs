@@ -42,6 +42,9 @@ public static class PlayzorJs
         /// <summary>Sets the text of one instance.</summary>
         public const string SetValue = "Playzor.Editor.setValue";
 
+        /// <summary>Replaces the text of one instance as an edit: caret, scroll position and undo history stay as far as the text allows.</summary>
+        public const string ApplyValue = "Playzor.Editor.applyValue";
+
         /// <summary>Sets the text an editor starts with; nothing happens once it is up.</summary>
         public const string SetPendingValue = "Playzor.Editor.setPendingValue";
 

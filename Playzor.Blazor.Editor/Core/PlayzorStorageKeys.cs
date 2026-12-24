@@ -24,6 +24,12 @@ public sealed class PlayzorStorageKeys
     /// <summary>Dockview layout of the current session.</summary>
     public string Layout => $"playzor.{_prefix}layout.v1";
 
+    /// <summary>
+    /// Dockview layout an editor keeps on its own (<c>RememberLayout</c>): without the tabs of files and with the
+    /// main tab as <c>ed:main</c>, so sessions with other files can share it.
+    /// </summary>
+    public string RememberedLayout => $"playzor.{_prefix}layout.remembered.v1";
+
     /// <summary>Files the user has open as editor tabs.</summary>
     public string OpenFiles => $"playzor.{_prefix}openfiles.v1";
 
