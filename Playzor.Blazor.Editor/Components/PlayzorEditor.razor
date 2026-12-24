@@ -144,7 +144,7 @@
                 @* first panel becomes the grid base (center). The main file always exists and is never closable. *@
                 <MudExDockItem Id="@MainEditorPanelId" Title="@CoreConstants.MainComponentFilePath" CanClose="false" CanPopout="true" Renderer="DockRendererMode.Always">
                     <CodeEditor Id="@EditorDomId(CoreConstants.MainComponentFilePath)" Theme="@EditorTheme"
-                                Code="@GetFile(CoreConstants.MainComponentFilePath)?.Content" CodeFileType="CodeFileType.Razor"
+                                Code="@GetFile(CoreConstants.MainComponentFilePath)?.Content" CodeIsStartOnly="true" CodeFileType="CodeFileType.Razor"
                                 Language="@CodeFilesHelper.GetEditorLanguage(CoreConstants.MainComponentFilePath)" />
                 </MudExDockItem>
                 @if (HasPanel(PlayzorPanels.Files))
@@ -203,7 +203,7 @@
                     @if (path != null)
                     {
                         <MudExDockItem Id="@EditorPanelId(path)" Title="@FileTitle(path)" StackWith="@MainEditorPanelId" CanPopout="true" Renderer="DockRendererMode.Always">
-                            <CodeEditor Id="@EditorDomId(path)" Theme="@EditorTheme" Code="@GetFile(path)?.Content" CodeFileType="@(GetFile(path)?.Type ?? CodeFileType.Razor)"
+                            <CodeEditor Id="@EditorDomId(path)" Theme="@EditorTheme" Code="@GetFile(path)?.Content" CodeIsStartOnly="true" CodeFileType="@(GetFile(path)?.Type ?? CodeFileType.Razor)"
                                         Language="@CodeFilesHelper.GetEditorLanguage(path)" />
                         </MudExDockItem>
                     }
@@ -225,7 +225,7 @@
                     }
                 </MudSelect>
                 <div style="flex:1; min-height:150px;">
-                    <CodeEditor Id="@MobileEditorId" Theme="@EditorTheme" Code="@_activeCodeFile?.Content" CodeFileType="@(_activeCodeFile?.Type ?? CodeFileType.Razor)"
+                    <CodeEditor Id="@MobileEditorId" Theme="@EditorTheme" Code="@_activeCodeFile?.Content" CodeIsStartOnly="true" CodeFileType="@(_activeCodeFile?.Type ?? CodeFileType.Razor)"
                                 Language="@(_activeCodeFile == null ? null : CodeFilesHelper.GetEditorLanguage(_activeCodeFile.Path))" />
                 </div>
                 @if (HasPanel(PlayzorPanels.Preview))

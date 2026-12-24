@@ -37,7 +37,7 @@ public class PlayzorEditorFileEventsTests
         _onSaved = _ => Task.CompletedTask;
     }
 
-    private Task<EditorHost> HostAsync(CodeFile[] files, Dictionary<string, object> more = null, ScriptRecorder js = null, Action onHandler = null, IPlayzorApi api = null)
+    private Task<EditorHost> HostAsync(CodeFile[] files, Dictionary<string, object> more = null, ScriptRecorder js = null, Action onHandler = null, IPlayzorApi api = null, Breakpoint? page = null, bool wait = true)
     {
         var parameters = new Dictionary<string, object>
         {
@@ -51,7 +51,7 @@ public class PlayzorEditorFileEventsTests
         };
         foreach (var (name, value) in more ?? [])
             parameters[name] = value;
-        return EditorHost.CreateAsync((_, _) => { onHandler?.Invoke(); return Task.FromResult(new CompileResult(null, [])); }, parameters: parameters, js: js, api: api);
+        return EditorHost.CreateAsync((_, _) => { onHandler?.Invoke(); return Task.FromResult(new CompileResult(null, [])); }, parameters: parameters, js: js, api: api, page: page, wait: wait);
     }
 
     [Test]
@@ -324,6 +324,171 @@ public class PlayzorEditorFileEventsTests
 
         api.Answer.SetResult(new NugetResponse { Data = [] });
         await replacing;
+    }
+
+    /// <summary>
+    /// With the real markup: a render after a save must not put text back that was read from the editor. It would
+    /// take away what was typed since, and the cursor and the undo history with it.
+    /// </summary>
+    [TestCase(Breakpoint.Xs, "playzor-editor-mobile")]
+    [TestCase(Breakpoint.Lg, "playzor-editor-ed-1")]
+    public async Task Typing_goes_on_while_a_save_waits(Breakpoint breakpoint, string domId)
+    {
+        var slow = new TaskCompletionSource();
+        await using var host = await HostAsync(Session(), page: breakpoint);
+        Assert.That(host.Js.Calls.Where(c => c.Name == PlayzorJs.Editor.Create).Select(c => c.Args[0]), Does.Contain(domId));
+        _onSaved = _ => slow.Task;
+
+        host.Monaco[domId] = "t1";
+        var first = host.RunAsync();
+        host.Monaco[domId] = "t2";
+        var second = host.RunAsync();
+        host.Monaco[domId] = "t3";
+        await host.InvokeAsync(() => { host.Page.Render(); return Task.CompletedTask; });
+        slow.SetResult();
+        await first;
+        await second;
+
+        Assert.That(host.Monaco[domId], Is.EqualTo("t3"));
+        Assert.That(host.Js.Calls.Select(c => c.Name), Has.None.EqualTo(PlayzorJs.Editor.SetValue));
+        await host.RunAsync();
+        Assert.That(_events.Last(), Is.EqualTo($"saved {Main}=t3"));
+
+        await host.InvokeAsync(() => host.Editor.SetFilesAsync(Session(F("a.json", "1"))));
+        Assert.That(host.Monaco[domId], Is.EqualTo("<h1>x</h1>"), "what the host sets is shown");
+    }
+
+    [Test]
+    public async Task Files_set_before_monaco_is_loaded_are_what_it_starts_with()
+    {
+        await using var host = await HostAsync(Session(), page: Breakpoint.Xs);
+        await host.InvokeAsync(() => host.Editor.SetFilesAsync([F(Main, "<h1>new</h1>"), F(Packages, "[]")]));
+        Assert.That(host.Js.Calls.Last(c => c.Name == PlayzorJs.Editor.SetPendingValue).Args, Is.EqualTo(new object[] { "playzor-editor-mobile", "<h1>new</h1>" }));
+    }
+
+    [TestCase(2)]
+    [TestCase(3)]
+    public async Task Of_overlapping_replacements_the_last_one_wins(int calls)
+    {
+        await using var host = await HostAsync(Session(F("tab.json", "1")));
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("tab.json"));
+        host.Type("typed");
+
+        var replacing = new List<Task>();
+        await host.InvokeAsync(() =>
+        {
+            foreach (var name in new[] { "a", "b", "c" }.Take(calls))
+                replacing.Add(host.Editor.SetFilesAsync([F(Main, name), F(Packages, "[]"), F($"{name}.json", name)]));
+            return Task.CompletedTask;
+        });
+        await Task.WhenAll(replacing);
+        await host.RunAsync();
+
+        var last = calls == 2 ? "b" : "c";
+        Assert.That(host.Editor.GetFiles().Select(f => (f.Path, f.Content)), Is.EqualTo(new[] { (Main, last), (Packages, "[]"), ($"{last}.json", last) }));
+        Assert.That(host.Monaco["playzor-editor-ed-1"], Is.EqualTo(last));
+        Assert.That(_events, Is.Empty);
+    }
+
+    [Test]
+    public async Task Packages_looked_up_for_an_overtaken_replacement_are_dropped()
+    {
+        var api = new HangingSearch();
+        await using var host = await HostAsync(Session(), api: api);
+        var first = host.InvokeAsync(() => host.Editor.SetFilesAsync([F(Main, "a"), F(Packages, "[{\"id\":\"Some.Package\",\"version\":\"1.0.0\"}]")]));
+        await api.Asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await host.InvokeAsync(() => host.Editor.SetFilesAsync(Session()));
+        api.Answer.SetResult(new NugetResponse { Data = [new NugetPackage { Id = "Some.Package", Version = "1.0.0" }] });
+        await first;
+
+        var installed = typeof(PlayzorEditor).GetField("_installedPackages", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(host.Editor);
+        Assert.That(installed, Is.Empty);
+    }
+
+    [Test]
+    public async Task Setting_the_same_files_again_does_not_mix_in_what_is_typed_meanwhile()
+    {
+        var files = Session(F("tab.json", "1"));
+        await using var host = await HostAsync(files);
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("tab.json"));
+        host.Type("typed");
+
+        Task replacing = null;
+        await host.InvokeAsync(() =>
+        {
+            replacing = host.Editor.SetFilesAsync(files);
+            host.Editor.GetFiles(); // reads the editors
+            return Task.CompletedTask;
+        });
+        await replacing;
+
+        Assert.That(host.Editor.GetFiles().First().Content, Is.EqualTo("<h1>x</h1>"));
+    }
+
+    [Test]
+    public async Task An_upload_that_overtakes_the_files_of_the_host_is_compared_with_them()
+    {
+        await using var host = await HostAsync(Session(F("tab.json", "1")));
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("tab.json"));
+
+        Task replacing = null, uploading = null;
+        await host.InvokeAsync(() =>
+        {
+            replacing = host.Editor.SetFilesAsync(Session(F("a.json", "a")));
+            uploading = host.Editor.TakeUploadAsync([Upload(Main, "<h1>up</h1>"), Upload(Packages, "[]")]);
+            return Task.CompletedTask;
+        });
+        await replacing;
+        await uploading;
+        await host.RunAsync();
+
+        Assert.That(_events, Is.EqualTo(new[] { "deleted a.json", $"saved {Main}=<h1>up</h1>" }));
+    }
+
+    [Test]
+    public async Task Files_the_host_sets_while_the_stored_session_is_read_stay()
+    {
+        var js = new ScriptRecorder();
+        var read = new TaskCompletionSource<object>();
+        js.Slow["localStorage.getItem"] = args => (string)args[0] == PlayzorStorageKeys.Default.Code ? read.Task : Task.FromResult<object>(null);
+        await using var host = await HostAsync(null, new() { [nameof(PlayzorEditor.PersistState)] = true, [nameof(PlayzorEditor.AutoRestoreState)] = true }, js, wait: false);
+        await host.InvokeAsync(() => host.Editor.SetFilesAsync(Session(F("a.json", "a"))));
+        read.SetResult(JsonSerializer.Serialize(new Dictionary<string, CodeFile> { [Main] = F(Main, "stored") }));
+        await host.Added;
+        await host.RunAsync();
+
+        Assert.That(_events, Is.Empty);
+        Assert.That(host.Editor.GetFiles().Select(f => f.Path), Does.Contain("a.json"));
+        Assert.That(host.Editor.HasStoredSession, Is.False);
+    }
+
+    [Test]
+    public async Task A_save_in_a_handler_that_replaced_the_session_is_reported_for_the_new_one()
+    {
+        EditorHost host = null;
+        _onSaved = async f =>
+        {
+            if (f.Content != "typed") return;
+            await host.Editor.SetFilesAsync(Session());
+            host.Type("new");
+            await host.Editor.OpenFileAsync(Main);
+        };
+        await using (host = await HostAsync(Session()))
+        {
+            host.Type("typed");
+            await host.InvokeAsync(() => host.Editor.OpenFileAsync(Main));
+            Assert.That(_events, Is.EqualTo(new[] { $"saved {Main}=typed", $"saved {Main}=new" }));
+        }
+    }
+
+    [Test]
+    public async Task Renaming_onto_an_open_file_shows_the_renamed_one()
+    {
+        await using var host = await HostAsync(Session(F("a.json", "a"), F("b.json", "b")));
+        host.Type("a.json", "a");
+        host.Type("b.json", "b");
+        await host.InvokeAsync("HandleRenameFileAsync", ("a.json", "b.json"));
+        Assert.That(_events, Is.EqualTo(new[] { "deleted a.json", "saved b.json=a" }));
     }
 
     private sealed class HangingSearch : IPlayzorApi

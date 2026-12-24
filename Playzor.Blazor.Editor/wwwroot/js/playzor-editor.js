@@ -285,6 +285,10 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
                 _pending.set(id, value);
             }
         },
+        /** For an editor that is still loading; one that is up keeps what the user typed. */
+        setPendingValue: function (id, value) {
+            if (!_get(id)) { _pending.set(id, value); }
+        },
         setReadOnly: function (id, readOnly) {
             _get(id)?.updateOptions({ readOnly: readOnly });
         },

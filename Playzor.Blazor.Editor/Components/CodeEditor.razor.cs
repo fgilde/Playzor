@@ -21,6 +21,13 @@ public partial class CodeEditor : IDisposable
 
     [Parameter] public string Code { get; set; }
 
+    /// <summary>
+    /// <see cref="Code"/> is only what the editor starts with. Once it is up, a render never sets its text: whoever
+    /// reads the text back into <see cref="Code"/> would otherwise undo what was typed since, and reset the cursor
+    /// and the undo history. New text then goes in through <see cref="PlayzorJs.Editor.SetValue"/>.
+    /// </summary>
+    [Parameter] public bool CodeIsStartOnly { get; set; }
+
     [Parameter] public CodeFileType CodeFileType { get; set; }
 
     /// <summary>Monaco language id; wins over <see cref="CodeFileType"/> when set.</summary>
@@ -71,7 +78,7 @@ public partial class CodeEditor : IDisposable
         {
 	        if (hasCodeChanged)
 	        {
-		        JsRuntime.InvokeVoid(PlayzorJs.Editor.SetValue, Id, Code);
+		        JsRuntime.InvokeVoid(CodeIsStartOnly ? PlayzorJs.Editor.SetPendingValue : PlayzorJs.Editor.SetValue, Id, Code);
 	        }
 	        if (hasCodeChanged || hasLanguageChanged)
 	        {

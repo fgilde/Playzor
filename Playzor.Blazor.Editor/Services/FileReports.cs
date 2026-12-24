@@ -19,6 +19,9 @@ internal sealed class FileReports
     private readonly AsyncLocal<Round> _caller = new();
     private FileChangeTracker _tracker = new();
 
+    /// <summary>Stops the report under way; <see cref="Reset"/> has to follow before the next one.</summary>
+    internal void Stop() => _tracker = new FileChangeTracker();
+
     /// <summary>What the host has from now on. A report under way stops: its files belong to what was there before.</summary>
     internal void Reset(IEnumerable<CodeFile> baseline)
     {
@@ -54,12 +57,19 @@ internal sealed class FileReports
                 round.Again = false;
                 if (current() is not { } files) break;
 
+                if (tracker != _tracker)
+                {
+                    // the handler replaced the files and saved: go on with the new ones
+                    tracker = _tracker;
+                    failures.Clear();
+                }
+
                 var (saved, deleted) = tracker.Take(files);
                 foreach (var path in deleted)
                     await TellAsync(path, () => delete(path));
                 foreach (var file in saved)
                     await TellAsync(file.Path, () => save(file));
-            } while (round.Again && tracker == _tracker);
+            } while (round.Again);
 
             // only now, or a handler that saves and then throws would be asked forever
             foreach (var path in failures)

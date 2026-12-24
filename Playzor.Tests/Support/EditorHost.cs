@@ -21,6 +21,33 @@ using Playzor.Core.Api;
 
 namespace Playzor.Tests;
 
+/// <summary>A page of the host with the editor and its real markup in it.</summary>
+internal sealed class EditorPage : ComponentBase
+{
+    [Parameter] public Dictionary<string, object> Editor { get; set; }
+    [Parameter] public Breakpoint Breakpoint { get; set; }
+
+    public PlayzorEditor Instance { get; private set; }
+
+    public void Render() => StateHasChanged();
+
+    protected override void BuildRenderTree(RenderTreeBuilder builder)
+    {
+        builder.OpenComponent<MudPopoverProvider>(0);
+        builder.CloseComponent();
+        builder.OpenComponent<CascadingValue<Breakpoint>>(1);
+        builder.AddComponentParameter(2, "Value", Breakpoint);
+        builder.AddComponentParameter(3, "ChildContent", (RenderFragment)(b =>
+        {
+            b.OpenComponent<PlayzorEditor>(0);
+            b.AddMultipleAttributes(1, Editor);
+            b.AddComponentReferenceCapture(2, r => Instance = (PlayzorEditor)r);
+            b.CloseComponent();
+        }));
+        builder.CloseComponent();
+    }
+}
+
 /// <summary>The editor without its markup: no dock, no monaco.</summary>
 internal sealed class BareEditor : PlayzorEditor
 {
@@ -39,6 +66,12 @@ internal sealed class EditorHost : IAsyncDisposable
     }
 
     public PlayzorEditor Editor { get; private set; }
+    /// <summary>Done when the editor has started up.</summary>
+    public Task Added { get; private set; } = Task.CompletedTask;
+
+    /// <summary>The page around the editor when it was created with one.</summary>
+    public EditorPage Page { get; private set; }
+
     public ScriptRecorder Js { get; private set; }
     public ISnackbar Snackbar => _services.GetRequiredService<ISnackbar>();
     public bool Loading => (bool)typeof(PlayzorEditor).GetProperty("Loading", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Editor)!;
@@ -46,7 +79,7 @@ internal sealed class EditorHost : IAsyncDisposable
     public string PreviewError => (string)typeof(PlayzorEditor).GetField("_previewError", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Editor);
 
     public static async Task<EditorHost> CreateAsync(Func<IReadOnlyList<CodeFile>, CancellationToken, Task<CompileResult>> handler,
-        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null)
+        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null, Breakpoint? page = null, bool wait = true)
     {
         js ??= new ScriptRecorder();
         var services = new ServiceCollection()
@@ -77,7 +110,17 @@ internal sealed class EditorHost : IAsyncDisposable
         };
         foreach (var (name, value) in parameters ?? [])
             all[name] = value;
-        host.Editor = await host._renderer.AddAsync<BareEditor>(all);
+        if (page is { } breakpoint)
+        {
+            host.Page = await host._renderer.AddAsync<EditorPage>(new() { [nameof(EditorPage.Editor)] = all, [nameof(EditorPage.Breakpoint)] = breakpoint });
+            host.Editor = host.Page.Instance;
+        }
+        else
+        {
+            host.Added = host._renderer.AddAsync<BareEditor>(all, e => host.Editor = e);
+            if (wait) await host.Added;
+        }
+
         // the markup hands the ids out; markers go to the editors that have one
         typeof(PlayzorEditor).GetMethod("EditorDomId", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(host.Editor, [CoreConstants.MainComponentFilePath]);
         return host;
@@ -115,9 +158,10 @@ internal sealed class BareRenderer(IServiceProvider services) : Renderer(service
 {
     public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
 
-    public Task<T> AddAsync<T>(Dictionary<string, object> parameters) where T : IComponent => Dispatcher.InvokeAsync(async () =>
+    public Task<T> AddAsync<T>(Dictionary<string, object> parameters, Action<T> created = null) where T : IComponent => Dispatcher.InvokeAsync(async () =>
     {
         var component = (T)InstantiateComponent(typeof(T));
+        created?.Invoke(component);
         await RenderRootComponentAsync(AssignRootComponentId(component), ParameterView.FromDictionary(parameters));
         return component;
     });
@@ -138,12 +182,16 @@ internal sealed class ScriptRecorder : IJSInProcessRuntime
     /// <summary>What a function returns, by its name; the default of the type without an entry.</summary>
     public Dictionary<string, Func<object[], object>> Answers { get; } = [];
 
+    /// <summary>Functions that answer when the task is done.</summary>
+    public Dictionary<string, Func<object[], Task<object>>> Slow { get; } = [];
+
     public TResult Invoke<TResult>(string identifier, params object[] args)
     {
         Calls.Add((identifier, args));
         return Answers.TryGetValue(identifier, out var answer) ? (TResult)answer(args) : default;
     }
 
-    public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args) => new(Invoke<TValue>(identifier, args));
+    public async ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args) =>
+        Slow.TryGetValue(identifier, out var slow) ? (TValue)await slow(args) : Invoke<TValue>(identifier, args);
     public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object[] args) => InvokeAsync<TValue>(identifier, args);
 }

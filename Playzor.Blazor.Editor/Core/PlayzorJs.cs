@@ -42,6 +42,9 @@ public static class PlayzorJs
         /// <summary>Sets the text of one instance.</summary>
         public const string SetValue = "Playzor.Editor.setValue";
 
+        /// <summary>Sets the text an editor starts with; nothing happens once it is up.</summary>
+        public const string SetPendingValue = "Playzor.Editor.setPendingValue";
+
         /// <summary>Toggles read only.</summary>
         public const string SetReadOnly = "Playzor.Editor.setReadOnly";
 

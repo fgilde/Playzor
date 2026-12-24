@@ -62,6 +62,9 @@ Two more things are needed, and the editor tells you when one is missing:
 | `SnippetStore` | from DI | `IPlayzorSnippetStore` used by save and samples |
 | `SnippetId` / `SnippetIdChanged` | – | Id of the loaded snippet, set after saving |
 
+**One call at a time:** every later save and run waits until `OnFileSaved` or `OnFileDeleted` is done, so a handler that
+never returns blocks them all. Give the request a timeout.
+
 **Timeouts in `OnFileSaved` and `OnFileDeleted`:** a handler that ends in an `OperationCanceledException` counts as
 successful. Blazor swallows a cancelled handler of a component before the editor can see it, and the timeout of an
 `HttpClient` is one (`TaskCanceledException`). Turn it into another exception, or the user's file is lost without a message:

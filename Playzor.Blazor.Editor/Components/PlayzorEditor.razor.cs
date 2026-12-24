@@ -287,7 +287,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     /// <summary>
     /// Replaces the whole session with the given files. They count as stored: <see cref="OnFileSaved"/> and
-    /// <see cref="OnFileDeleted"/> report only what changes from here on.
+    /// <see cref="OnFileDeleted"/> report only what changes from here on. Of calls that overlap the last one wins.
     /// </summary>
     public Task SetFilesAsync(IEnumerable<CodeFile> files) => ReplaceSessionAsync(files, fromHost: true);
 
@@ -295,25 +295,40 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// Replaces the whole session. Files that do not come from the host, or that the editor adds, are reported
     /// with the next save; nothing is reported while the files are being swapped.
     /// </summary>
-    private async Task ReplaceSessionAsync(IEnumerable<CodeFile> files, bool fromHost = false)
+    /// <returns>False when a later replacement overtook this one; the session is the later one's then.</returns>
+    private async Task<bool> ReplaceSessionAsync(IEnumerable<CodeFile> files, bool fromHost = false)
     {
         // before anything is touched: it throws when a path is there twice
         var session = files?.ToDictionary(f => f.Path, f => f) ?? new Dictionary<string, CodeFile>();
 
+        var replacement = ++_replacements;
         _swappingFiles++;
         try
         {
             if (fromHost)
-                _fileReports.Reset(session.Values);
+            {
+                _fileReports.Stop();
+                _hostFiles = session.Values.ToList();
+            }
 
             await ResetOpenEditorsAsync();
+            if (replacement != _replacements) return false;
+
+            // session, baseline and what the editors show change together, here only
             CodeFiles = session;
+            if (_hostFiles != null)
+            {
+                // of the host's last call, also when an upload or a sample overtook it: that is what the host has
+                _fileReports.Reset(_hostFiles);
+                _hostFiles = null;
+            }
+
             EnsureMainComponent();
             EnsureReferenceFile();
             _activeCodeFile = GetFile(CoreConstants.MainComponentFilePath) ?? CodeFiles.Values.FirstOrDefault();
             CodeFileNames = GetCodeFileNames();
-            StateHasChanged();
             ShowFilesInEditors();
+            StateHasChanged();
         }
         finally
         {
@@ -321,8 +336,12 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         }
 
         // asks the package search; the user can already edit and save meanwhile
-        _installedPackages = await GetInstalledAsync();
+        var installed = await GetInstalledAsync();
+        if (replacement != _replacements) return false;
+
+        _installedPackages = installed;
         StateHasChanged();
+        return true;
     }
 
     /// <summary>Compiles the current files and reloads the preview. Bound to the run button and ctrl+s.</summary>
@@ -363,6 +382,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private CompilationService _compilationService;
     private readonly HostCompile _hostCompile = new();
     private readonly FileReports _fileReports = new();
+    private IReadOnlyList<CodeFile> _hostFiles; // set by the host, not yet the session
+    private int _replacements;
     private int _swappingFiles = 1; // above 0 nothing is reported or collected; starting up counts
     private bool _disposed;
 
@@ -474,7 +495,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         EnsureReferenceFile();
         CodeFileNames = GetCodeFileNames();
         _swappingFiles--;
-        _installedPackages = await GetInstalledAsync();
+        var replacements = _replacements;
+        var installed = await GetInstalledAsync();
+        if (replacements == _replacements)
+            _installedPackages = installed;
 
         // the dock must not mount before this point: it reads the initial layout once, and blazor
         // renders a component before its async initialization finished
@@ -562,6 +586,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (!PersistState)
             return false;
 
+        var replacements = _replacements;
         try
         {
             var stored = await Storage.GetItemAsync<Dictionary<string, CodeFile>>(_keys.Code);
@@ -576,6 +601,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             var layout = InitialLayoutJson ?? await Storage.GetItemAsStringAsync(_keys.Layout);
             if (string.IsNullOrWhiteSpace(layout) || layout == "{}")
                 layout = null;
+
+            if (replacements != _replacements)
+                return false; // the host set files meanwhile
 
             if (!AutoRestoreState)
             {
@@ -604,7 +632,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (session == null) return;
         _storedSession = null;
 
-        await ReplaceSessionAsync(session.Files.Values);
+        if (!await ReplaceSessionAsync(session.Files.Values)) return;
+
         foreach (var path in session.OpenFiles)
             await OpenTabAsync(path);
 
@@ -625,8 +654,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async ValueTask SaveStateAsync(bool notifyHost = true)
     {
-        if (_swappingFiles == 0)
-            CollectAllEditorContent();
+        CollectAllEditorContent();
 
         // first: a full local storage must not cost the host its files
         await ReportFileChangesAsync();
@@ -677,13 +705,15 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <summary>Pulls the current text of every live monaco instance back into the code files.</summary>
     private void CollectAllEditorContent()
     {
+        if (_swappingFiles > 0) return; // the text is that of the files on their way out
+
         foreach (var (_, file, content) in LiveEditors())
             file.Content = content;
     }
 
     /// <summary>
-    /// Puts the files into the live monaco instances. A render alone does not: <see cref="CodeEditor"/> compares with
-    /// what it rendered last and does not know what was typed since.
+    /// Puts the files into the live monaco instances: the only way text gets into them. A render does not do it, see
+    /// <see cref="CodeEditor.CodeIsStartOnly"/>, so call this after every change that did not come from an editor.
     /// </summary>
     private void ShowFilesInEditors()
     {
@@ -997,6 +1027,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         var idx = _openFiles.IndexOf(rename.OldPath);
         if (idx >= 0) _openFiles[idx] = null;
         if (_activeCodeFile?.Path == rename.OldPath) _activeCodeFile = CodeFiles[rename.NewPath];
+        ShowFilesInEditors(); // the new name may be that of an open file
 
         CodeFileNames = GetCodeFileNames();
         StateHasChanged();
@@ -1159,8 +1190,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         if (files.Count == 0) return;
 
-        await ReplaceSessionAsync(files.Values);
-        await SaveStateAsync();
+        if (await ReplaceSessionAsync(files.Values))
+            await SaveStateAsync();
     }
 
     private async Task ShowSamplesAsync()
@@ -1206,8 +1237,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         {
             try
             {
-                await ReplaceSessionAsync(await Store.LoadSampleAsync(name));
-                await CompileAsync();
+                if (await ReplaceSessionAsync(await Store.LoadSampleAsync(name)))
+                    await CompileAsync();
             }
             catch (Exception e)
             {
@@ -1258,8 +1289,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                 o.MaxHeight = MaxHeight.Medium;
             }));
 
-        EnsureReferenceFile().Content = JsonConvert.SerializeObject(
-            _installedPackages = dialog.Component.SelectedPackages, CoreConstants.PackageSerializerSettings);
+        SetPackages(dialog.Component.SelectedPackages);
     }
 
     /// <summary>
@@ -1268,12 +1298,17 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     private async Task HandlePackagesChangedAsync(NugetPackage[] packages)
     {
-        _installedPackages = packages ?? Array.Empty<NugetPackage>();
-        CollectAllEditorContent();
-        EnsureReferenceFile().Content = JsonConvert.SerializeObject(_installedPackages, CoreConstants.PackageSerializerSettings);
-        ShowFilesInEditors(); // the reference file may be open
+        SetPackages(packages ?? Array.Empty<NugetPackage>());
         await SaveStateAsync(false);
         StateHasChanged();
+    }
+
+    private void SetPackages(NugetPackage[] packages)
+    {
+        CollectAllEditorContent();
+        _installedPackages = packages;
+        EnsureReferenceFile().Content = JsonConvert.SerializeObject(_installedPackages, CoreConstants.PackageSerializerSettings);
+        ShowFilesInEditors(); // the reference file may be open
     }
 
     /// <summary>
@@ -1436,7 +1471,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private void HandleActivePanelChanged(string panelId)
     {
         if (panelId?.StartsWith("ed:") == true && CodeFiles.TryGetValue(panelId[3..], out var file))
-            _activeCodeFile = file;
+            Activate(file);
         EnsureEditorAlive(panelId);
     }
 
