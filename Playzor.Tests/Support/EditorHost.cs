@@ -15,6 +15,7 @@ using Playzor.Blazor.Editor.Components;
 using Playzor.Blazor.Editor.Core;
 using Playzor.Compiler;
 using Playzor.Core;
+using Playzor.Core.Api;
 
 #pragma warning disable BL0006 // a renderer of our own is the only way to run the component without its markup
 
@@ -45,7 +46,7 @@ internal sealed class EditorHost : IAsyncDisposable
     public string PreviewError => (string)typeof(PlayzorEditor).GetField("_previewError", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Editor);
 
     public static async Task<EditorHost> CreateAsync(Func<IReadOnlyList<CodeFile>, CancellationToken, Task<CompileResult>> handler,
-        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null)
+        Action<CompileToAssemblyResult> onCompiled = null, Dictionary<string, object> parameters = null, ScriptRecorder js = null, IPlayzorApi api = null)
     {
         js ??= new ScriptRecorder();
         var services = new ServiceCollection()
@@ -56,7 +57,15 @@ internal sealed class EditorHost : IAsyncDisposable
             .AddSingleton(CompilationServiceTests.Service())
             .AddSingleton(new HttpClient { BaseAddress = new Uri("https://localhost/") })
             .AddPlayzor(configureMudEx: _ => { });
+        if (api != null)
+            services.AddSingleton(api);
         var host = new EditorHost(services.BuildServiceProvider()) { Js = js };
+        js.Answers[PlayzorJs.Editor.GetValues] = _ => new Dictionary<string, string>(host.Monaco);
+        js.Answers[PlayzorJs.Editor.SetValue] = args =>
+        {
+            if (host.Monaco.ContainsKey((string)args[0])) host.Monaco[(string)args[0]] = (string)args[1];
+            return null;
+        };
         var all = new Dictionary<string, object>
         {
             [nameof(PlayzorEditor.Files)] = new[] { new CodeFile { Path = CoreConstants.MainComponentFilePath, Content = "<h1>x</h1>" }, new CodeFile { Path = "app.json", Content = "{}" } },
@@ -74,6 +83,9 @@ internal sealed class EditorHost : IAsyncDisposable
         return host;
     }
 
+    /// <summary>Another component next to the editor.</summary>
+    public Task<T> AddAsync<T>() where T : IComponent => _renderer.AddAsync<T>([]);
+
     public Task RunAsync() => InvokeAsync(Editor.TriggerCompileAsync);
 
     public Task InvokeAsync(Func<Task> action) => _renderer.Dispatcher.InvokeAsync(action);
@@ -82,12 +94,15 @@ internal sealed class EditorHost : IAsyncDisposable
     public Task InvokeAsync(string handler, params object[] args) => InvokeAsync(() =>
         (Task)typeof(PlayzorEditor).GetMethod(handler, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(Editor, args)!);
 
-    /// <summary>What monaco holds for the main file from now on.</summary>
-    public void Type(string text)
-    {
-        var id = (string)typeof(PlayzorEditor).GetMethod("EditorDomId", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(Editor, [CoreConstants.MainComponentFilePath])!;
-        Js.Answers[PlayzorJs.Editor.GetValues] = _ => new Dictionary<string, string> { [id] = text };
-    }
+    /// <summary>The live monaco instances and their text, by dom id. Nothing removes one: a dock may let go of them late.</summary>
+    public Dictionary<string, string> Monaco { get; } = [];
+
+    /// <summary>The user types into the main file.</summary>
+    public void Type(string text) => Type(CoreConstants.MainComponentFilePath, text);
+
+    /// <summary>The user types into the editor of a file.</summary>
+    public void Type(string path, string text) => Monaco[
+        (string)typeof(PlayzorEditor).GetMethod("EditorDomId", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(Editor, [path])!] = text;
 
     public async ValueTask DisposeAsync()
     {

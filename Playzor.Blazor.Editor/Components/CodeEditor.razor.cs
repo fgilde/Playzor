@@ -102,7 +102,14 @@ public partial class CodeEditor : IDisposable
     }
 
     /// <summary>Puts the brace of a code block on the line of its "@code", as the editor shows razor files.</summary>
-    internal static string JoinCodeBlockBrace(string code) => Regex.Replace(code, @"@code\s*\r?\n\s*{", "@code {");
+    private static string JoinCodeBlockBrace(string code) => Regex.Replace(code, @"@code\s*\r?\n\s*{", "@code {");
+
+    /// <summary>The content of a file as its editor shows it.</summary>
+    internal static string TextToShow(CodeFile file)
+    {
+        var text = file.Content ?? string.Empty;
+        return file.Type == CodeFileType.Razor ? JoinCodeBlockBrace(text) : text;
+    }
 
     public async Task SelectLineAsync(int? line)
     {

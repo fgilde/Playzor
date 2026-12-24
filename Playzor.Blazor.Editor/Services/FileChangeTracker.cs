@@ -43,13 +43,15 @@ internal sealed class FileChangeTracker
     /// <summary>The host could not store or delete it: the next <see cref="Take"/> reports it again.</summary>
     internal void Failed(string path) => _reported[path] = null;
 
+    /// <summary>Whether an editor that holds this text shows the file.</summary>
+    internal static bool IsSameText(CodeFile file, string shown) => Text(file) == Text(new CodeFile { Path = file.Path, Content = shown });
+
     /// <summary>
     /// The content without what the editor rewrites on its own: monaco drops the byte order mark and unifies
     /// the line ends, <see cref="CodeEditor"/> joins "@code" with its brace.
     /// </summary>
     private static string Text(CodeFile file)
     {
-        var text = (file.Content ?? string.Empty).TrimStart('\uFEFF').Replace("\r\n", "\n");
-        return file.Type == CodeFileType.Razor ? CodeEditor.JoinCodeBlockBrace(text) : text;
+        return CodeEditor.TextToShow(file).TrimStart('\uFEFF').Replace("\r\n", "\n");
     }
 }

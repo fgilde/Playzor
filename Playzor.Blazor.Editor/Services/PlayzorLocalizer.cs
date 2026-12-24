@@ -176,7 +176,7 @@ public class PlayzorLocalizer : IStringLocalizer
             // editor
             ["Snippet saved"] = "Snippet gespeichert",
             ["Could not save {0}."] = "{0} konnte nicht gespeichert werden.",
-            ["Not uploaded, because the editor does not support them: {0}"] = "Nicht hochgeladen, weil der Editor sie nicht unterstützt: {0}",
+            ["Not uploaded, because not supported or there twice: {0}"] = "Nicht hochgeladen, weil nicht unterstützt oder doppelt: {0}",
             ["Could not save the snippet."] = "Snippet konnte nicht gespeichert werden.",
             ["Could not load the sample."] = "Beispiel konnte nicht geladen werden.",
             ["Processing"] = "Verarbeite",

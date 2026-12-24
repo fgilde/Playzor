@@ -12,6 +12,7 @@ using Playzor.Blazor.Editor.Components;
 using Playzor.Blazor.Editor.Core;
 using Playzor.Compiler;
 using Playzor.Core;
+using Playzor.Core.Api;
 
 namespace Playzor.Tests;
 
@@ -36,7 +37,7 @@ public class PlayzorEditorFileEventsTests
         _onSaved = _ => Task.CompletedTask;
     }
 
-    private Task<EditorHost> HostAsync(CodeFile[] files, Dictionary<string, object> more = null, ScriptRecorder js = null, Action onHandler = null)
+    private Task<EditorHost> HostAsync(CodeFile[] files, Dictionary<string, object> more = null, ScriptRecorder js = null, Action onHandler = null, IPlayzorApi api = null)
     {
         var parameters = new Dictionary<string, object>
         {
@@ -50,7 +51,7 @@ public class PlayzorEditorFileEventsTests
         };
         foreach (var (name, value) in more ?? [])
             parameters[name] = value;
-        return EditorHost.CreateAsync((_, _) => { onHandler?.Invoke(); return Task.FromResult(new CompileResult(null, [])); }, parameters: parameters, js: js);
+        return EditorHost.CreateAsync((_, _) => { onHandler?.Invoke(); return Task.FromResult(new CompileResult(null, [])); }, parameters: parameters, js: js, api: api);
     }
 
     [Test]
@@ -202,6 +203,207 @@ public class PlayzorEditorFileEventsTests
         Assert.That(shown.Severity, Is.EqualTo(Severity.Warning));
         Assert.That(shown.Message, Does.EndWith(": LICENSE, img/logo.png"), "a folder entry of a zip is no file");
     }
+
+    [Test]
+    public async Task A_save_during_a_slow_report_waits_and_reports_the_newest_text()
+    {
+        var first = new TaskCompletionSource();
+        await using var host = await HostAsync(Session(F("b.json", "b0"), F("c.json", "c0")));
+        host.Type("m1");
+        host.Type("b.json", "b1");
+        host.Type("c.json", "c1");
+        _onSaved = _ => first.Task;
+        var run = host.RunAsync();
+
+        host.Type("b.json", "b2");
+        var again = host.RunAsync();
+        await host.InvokeAsync(() => { _ = host.InvokeAsync("HandleDeleteFileAsync", "c.json"); return Task.CompletedTask; });
+        Assert.That(_events, Is.EqualTo(new[] { $"saved {Main}=m1" }), "one report at a time");
+
+        first.SetResult();
+        await run;
+        await again;
+        await host.RunAsync();
+        Assert.That(_events.Last(e => e.Contains("b.json")), Is.EqualTo("saved b.json=b2"));
+        Assert.That(_events.Last(e => e.Contains("c.json")), Is.EqualTo("deleted c.json"));
+    }
+
+    [Test]
+    public async Task Opening_adding_and_deleting_a_file_report_what_was_typed()
+    {
+        await using var host = await HostAsync(Session(F("a.json", "1")));
+        host.Type("m1");
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("a.json"));
+        Assert.That(_events, Is.EqualTo(new[] { $"saved {Main}=m1" }));
+
+        host.Type("m2");
+        await host.InvokeAsync("HandleCreateFileAsync", "b.json");
+        Assert.That(_events.Skip(1), Is.EquivalentTo(new[] { $"saved {Main}=m2", "saved b.json=" }));
+
+        _events.Clear();
+        host.Type("m3");
+        await host.InvokeAsync("HandleDeleteFileAsync", "b.json");
+        Assert.That(_events, Is.EqualTo(new[] { "deleted b.json", $"saved {Main}=m3" }));
+    }
+
+    [Test]
+    public async Task A_recreated_file_does_not_take_the_text_of_its_old_editor()
+    {
+        await using var host = await HostAsync(Session());
+        await host.InvokeAsync("HandleCreateFileAsync", "b.json");
+        host.Type("b.json", "old");
+        await host.InvokeAsync("HandleDeleteFileAsync", "b.json");
+        await host.InvokeAsync("HandleCreateFileAsync", "b.json");
+        await host.RunAsync();
+        Assert.That(_events, Is.EqualTo(new[] { "saved b.json=", "deleted b.json", "saved b.json=" }));
+
+        host.Type("b.json", "old");
+        await host.InvokeAsync("HandleRenameFileAsync", ("b.json", "c.json"));
+        await host.InvokeAsync("HandleCreateFileAsync", "b.json");
+        Assert.That(host.Editor.GetFiles().Single(f => f.Path == "b.json").Content, Is.Empty);
+    }
+
+    [Test]
+    public async Task Installed_packages_are_not_undone_by_an_open_reference_file()
+    {
+        await using var host = await HostAsync(Session());
+        host.Type(Packages, "[]");
+        await host.InvokeAsync("HandlePackagesChangedAsync", new object[] { new[] { new NugetPackage { Id = "Some.Package", Version = "1.0.0" } } });
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync(Packages));
+        Assert.That(_events.Single(), Does.StartWith($"saved {Packages}=").And.Contain("Some.Package"));
+    }
+
+    [Test]
+    public async Task On_a_phone_opening_a_file_does_not_give_it_the_text_of_the_one_before()
+    {
+        await using var host = await HostAsync(Session(F("a.json", "<h1>x</h1>")));
+        host.Monaco["playzor-editor-mobile"] = "typed";
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("a.json"));
+        Assert.That(_events, Is.EqualTo(new[] { $"saved {Main}=typed" }));
+        await host.RunAsync();
+        Assert.That(_events, Has.Count.EqualTo(1));
+        Assert.That(host.Monaco["playzor-editor-mobile"], Is.EqualTo("<h1>x</h1>"));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Text_typed_into_the_old_session_does_not_reach_the_new_one(bool withOpenTab)
+    {
+        await using var host = await HostAsync(Session(F("a.json", "1")));
+        if (withOpenTab)
+            await host.InvokeAsync(() => host.Editor.OpenFileAsync("a.json"));
+        host.Type("typed");
+        host.Type("a.json", "typed");
+
+        await host.InvokeAsync(() => host.Editor.SetFilesAsync(Session(F("a.json", "1"))));
+        if (withOpenTab)
+            await host.InvokeAsync(() => host.Editor.OpenFileAsync("a.json"));
+        await host.RunAsync();
+
+        Assert.That(_events, Is.Empty);
+        Assert.That(host.Editor.GetFiles().Select(f => f.Content), Is.EqualTo(new[] { "<h1>x</h1>", "[]", "1" }));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task A_save_while_the_packages_are_looked_up_is_reported(bool restored)
+    {
+        const string packages = "[{\"id\":\"Some.Package\",\"version\":\"1.0.0\"}]";
+        CodeFile[] session = [F(Main, "<h1>x</h1>"), F(Packages, packages)];
+        var js = new ScriptRecorder();
+        js.Answers["localStorage.getItem"] = args => (string)args[0] == PlayzorStorageKeys.Default.Code ? JsonSerializer.Serialize(session.ToDictionary(f => f.Path)) : null;
+        var api = new HangingSearch();
+        await using var host = await HostAsync(restored ? null : Session(), new() { [nameof(PlayzorEditor.PersistState)] = restored }, js, api: api);
+        var replacing = host.InvokeAsync(() => restored ? host.Editor.RestoreStoredSessionAsync() : host.Editor.SetFilesAsync(session));
+        await api.Asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(_events, Is.Empty);
+
+        host.Type("typed");
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync(Main));
+        Assert.That(_events, Does.Contain($"saved {Main}=typed"));
+
+        api.Answer.SetResult(new NugetResponse { Data = [] });
+        await replacing;
+    }
+
+    private sealed class HangingSearch : IPlayzorApi
+    {
+        public TaskCompletionSource Asked { get; } = new();
+        public TaskCompletionSource<NugetResponse> Answer { get; } = new();
+        public Task<System.IO.Stream> GetPackageAsync(string packageId, string version, System.Threading.CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<NugetResponse> SearchPackagesAsync(string searchString, int limit = 20, int skip = 0, System.Threading.CancellationToken cancellationToken = default)
+        {
+            Asked.TrySetResult();
+            return Answer.Task;
+        }
+    }
+
+    [Test]
+    public async Task Reports_of_the_old_session_stop_before_its_tabs_are_closed()
+    {
+        var first = new TaskCompletionSource();
+        await using var host = await HostAsync(Session(F("b.json", "b0")));
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("b.json"));
+        host.Type("m1");
+        host.Type("b.json", "b1");
+        _onSaved = _ => first.Task;
+        var run = host.RunAsync();
+        var waiting = host.RunAsync(); // its turn comes while the tabs close
+
+        Task replacing = null;
+        await host.InvokeAsync(() => { replacing = host.Editor.SetFilesAsync(Session()); return Task.CompletedTask; });
+        Assert.That(replacing.IsCompleted, Is.False, "it waits for the tabs");
+        first.SetResult();
+        await run;
+        await waiting;
+        await replacing;
+        Assert.That(_events, Is.EqualTo(new[] { $"saved {Main}=m1" }));
+    }
+
+    [Test]
+    public async Task A_file_uploaded_twice_is_taken_once_and_named()
+    {
+        await using var host = await HostAsync(Session());
+
+        await host.InvokeAsync(() => host.Editor.TakeUploadAsync([Upload(@"a\b.json", "1"), Upload("LICENSE"), Upload("a/b.json", "2"), Upload(Packages, "[]")]));
+
+        Assert.That(host.Editor.GetFiles().Single(f => f.Path == "a/b.json").Content, Is.EqualTo("1"));
+        Assert.That(host.Snackbar.ShownSnackbars.Single().Message, Does.EndWith(": LICENSE, a/b.json"));
+    }
+
+    [Test]
+    public async Task Files_that_cannot_be_a_session_leave_the_open_one_alone()
+    {
+        await using var host = await HostAsync(Session(F("a.json", "1")));
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("a.json"));
+        Assert.ThrowsAsync<ArgumentException>(() => host.InvokeAsync(() => host.Editor.SetFilesAsync([F("x.json", "1"), F("x.json", "2")])));
+        host.Type("a.json", "2");
+        await host.RunAsync();
+        Assert.That(_events, Is.EqualTo(new[] { "saved a.json=2" }));
+    }
+
+    /// <summary>
+    /// The pitfall in the README: a component that is the receiver of its own callback swallows the cancellation.
+    /// When this test fails, Blazor changed and the note can go.
+    /// </summary>
+    [Test]
+    public async Task A_timeout_in_the_handler_of_a_component_is_out_of_sight()
+    {
+        await using var host = await HostAsync(Session());
+        host.Editor.OnFileSaved = EventCallback.Factory.Create<CodeFile>(await host.AddAsync<Receiver>(), async f =>
+        {
+            _events.Add(f.Path);
+            await Task.Yield();
+            throw new TaskCanceledException("timeout");
+        });
+        host.Type("m1");
+        await host.RunAsync();
+        await host.RunAsync();
+        Assert.That(_events, Has.Count.EqualTo(1));
+        Assert.That(host.Snackbar.ShownSnackbars, Is.Empty);
+    }
+
+    private sealed class Receiver : ComponentBase;
 
     [Test]
     public async Task An_empty_upload_leaves_the_session_without_a_message()

@@ -53,7 +53,7 @@ Two more things are needed, and the editor tells you when one is missing:
 |---|---|---|
 | `Files` | – | Files to edit. A new collection replaces the whole session |
 | `FilesChanged` | – | Raised after edits, with the editor content pulled in |
-| `OnFileSaved` | – | Raised with every file that is new or changed when the editor saves its state (run, add, rename, open, close, upload). Files you set count as saved. A handler that throws gets the file again with the next save |
+| `OnFileSaved` | – | Raised with every file that is new or changed when the editor saves its state (run, add, rename, open, close, upload). Files you set count as saved. One call at a time. A handler that throws gets the file again with the next save |
 | `OnFileDeleted` | – | Raised with the path of a file that was deleted or renamed |
 | `DefaultSnippet` | MudEx sample | Content of the main file for a fresh session |
 | `DefaultPackages` | MudBlazor + MudEx | Packages a fresh session starts with |
@@ -61,6 +61,14 @@ Two more things are needed, and the editor tells you when one is missing:
 | `StateKey` | – | Storage prefix, so two editors do not share a session |
 | `SnippetStore` | from DI | `IPlayzorSnippetStore` used by save and samples |
 | `SnippetId` / `SnippetIdChanged` | – | Id of the loaded snippet, set after saving |
+
+**Timeouts in `OnFileSaved` and `OnFileDeleted`:** a handler that ends in an `OperationCanceledException` counts as
+successful. Blazor swallows a cancelled handler of a component before the editor can see it, and the timeout of an
+`HttpClient` is one (`TaskCanceledException`). Turn it into another exception, or the user's file is lost without a message:
+
+```csharp
+catch (OperationCanceledException e) { throw new TimeoutException("The draft was not stored.", e); }
+```
 
 ## Tool bar and panels
 
