@@ -226,21 +226,105 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
         const shorter = Math.min(before.length, after.length);
         let start = 0, tail = 0;
         while (start < shorter && before[start] === after[start]) { start++; }
-        while (tail < shorter && before[before.length - 1 - tail] === after[after.length - 1 - tail]) { tail++; }
-
-        // both overlap when text was only added or removed and repeats what is next to it: "<p>b</p>" put in above
-        // "<p>c</p>" could as well be "b</p>\n<p>" within it. Whole lines are what was meant.
-        if (start + tail > shorter) {
-            const line = before.lastIndexOf('\n', start - 1) + 1;
-            if (start > 0 && line >= shorter - tail) { start = line; }
-        }
-
         // no cut between the two halves of a character
         if (start > 0 && /[\uD800-\uDBFF]/.test(before[start - 1])) { start--; }
-        tail = Math.min(tail, shorter - start);
+        while (tail < shorter - start && before[before.length - 1 - tail] === after[after.length - 1 - tail]) { tail++; }
         if (tail > 0 && /[\uDC00-\uDFFF]/.test(before[before.length - tail])) { tail--; }
 
         return { start: start, end: before.length - tail };
+    }
+
+    // ponytail: with more lines added and removed than this (a changed line is both) everything between the first and
+    // the last of them is one changed range, and the caret goes to the line most like its own. Up to 5000 lines the
+    // diff takes 2 to 6 ms at this bound and about four times as long at twice the bound.
+    const _maxChangedLines = 500;
+
+    /**
+     * The ranges of lines that differ: lines [start, end) before are [newStart, newEnd) after, counted from 0, in order,
+     * with equal lines between them. The shortest way from one text to the other (Myers' greedy algorithm).
+     */
+    function _changedLines(before, after) {
+        const shorter = Math.min(before.length, after.length);
+        let head = 0, tail = 0;
+        while (head < shorter && before[head] === after[head]) { head++; }
+        while (tail < shorter - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) { tail++; }
+
+        const n = before.length - tail - head, m = after.length - tail - head;
+        const whole = [{ start: head, end: head + n, newStart: head, newEnd: head + m }];
+        if (n === 0 || m === 0) { return whole; }
+
+        // numbers in place of the lines: equal lines have the same one, and comparing them costs nothing
+        const numbers = new Map();
+        const numberOf = function (line) {
+            if (!numbers.has(line)) { numbers.set(line, numbers.size); }
+            return numbers.get(line);
+        };
+        const old = Int32Array.from({ length: n }, (_, i) => numberOf(before[head + i]));
+        const now = Int32Array.from({ length: m }, (_, i) => numberOf(after[head + i]));
+
+        // furthest[k]: how far down the lines before the best way with so many changes gets on diagonal k = x - y
+        const zero = _maxChangedLines + 1;
+        const furthest = new Int32Array(2 * zero + 1);
+        const rounds = []; // furthest as each round found it, from diagonal -(round + 1) on
+        for (let round = 0; ; round++) {
+            if (round > _maxChangedLines) { return whole; }
+            rounds.push(furthest.slice(zero - round - 1, zero + round + 2));
+            let done = false;
+            for (let k = -round; k <= round && !done; k += 2) {
+                const left = furthest[zero + k - 1], right = furthest[zero + k + 1];
+                let x = k === -round || (k !== round && left < right) ? right : left + 1;
+                while (x < n && x - k < m && old[x] === now[x - k]) { x++; }
+                furthest[zero + k] = x;
+                done = x >= n && x - k >= m;
+            }
+            if (done) { break; }
+        }
+
+        const changes = [];
+        for (let x = n, y = m, round = rounds.length - 1; round > 0; round--) {
+            const at = d => rounds[round][d + round + 1];
+            const k = x - y;
+            const from = k === -round || (k !== round && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+            x = at(from);
+            y = x - from;
+            const end = from < k ? x + 1 : x, newEnd = from < k ? y : y + 1;
+            const next = changes[changes.length - 1];
+            if (next && next.start === head + end && next.newStart === head + newEnd) {
+                next.start = head + x;
+                next.newStart = head + y;
+            } else {
+                changes.push({ start: head + x, end: head + end, newStart: head + y, newEnd: head + newEnd });
+            }
+        }
+        return changes.reverse();
+    }
+
+    /** Where a place in the text (line and column from 0) is after the changes: with its line, or in what replaced it. */
+    function _placeAfter(before, after, changes, line, column, staysBehind) {
+        let shift = 0;
+        for (const change of changes) {
+            if (line < change.start) { break; }
+            if (line >= change.end) { shift = change.newEnd - change.end; continue; }
+            if (change.newStart === change.newEnd) { return { line: change.newStart, column: 0, removed: true }; }
+
+            // the line most like it, of equal ones the nearest
+            let best = -1, bestLine = 0, bestPart;
+            const same = line - change.start + change.newStart;
+            for (let i = change.newStart; i < change.newEnd; i++) {
+                const part = _difference(before[line], after[i]);
+                const alike = part.start + before[line].length - part.end - Math.abs(after[i].length - before[line].length) / 1e6;
+                if (alike > best || (alike === best && Math.abs(i - same) < Math.abs(bestLine - same))) {
+                    best = alike; bestLine = i; bestPart = part;
+                }
+            }
+            const longer = after[bestLine].length - before[line].length;
+            const inserted = bestPart.start === bestPart.end;
+            // what is added at the end of a line, or of a selection, comes after the caret
+            const behind = inserted && (staysBehind || column === before[line].length);
+            if (column > bestPart.end || (column === bestPart.end && !behind)) { return { line: bestLine, column: column + longer }; }
+            return { line: bestLine, column: Math.min(column, bestPart.end + longer) };
+        }
+        return { line: line + shift, column: column };
     }
 
     return {
@@ -309,9 +393,9 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
             }
         },
         /**
-         * A text from outside for an editor the user may be typing in: one edit of the range that differs, an undo
-         * step of its own. Caret and selections stay on the characters they are at, and a change above the first
-         * visible line leaves the seen lines where they are on screen.
+         * A text from outside for an editor the user may be typing in: only the lines that differ are edited, all in
+         * one undo step. Caret and selections stay with their text, and the seen lines where they are on screen,
+         * whatever changes above or below them.
          */
         applyValue: function (id, value) {
             const editor = _get(id);
@@ -323,48 +407,60 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
             // the model keeps the line ends it has, also in an edit, so the text is compared with those; a byte order
             // mark is kept out by setValue only, in an edit it would be a character
             const model = editor.getModel();
-            const before = model.getValue();
-            const after = (value ?? '').replace(/^\uFEFF/, '').replace(/\r\n|\r|\n/g, model.getEOL());
-            if (before === after) { return; }
+            const eol = model.getEOL();
+            const before = model.getValue().split(eol);
+            const after = (value ?? '').replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+            const changes = _changedLines(before, after);
+            if (changes.every(c => c.start === c.end && c.newStart === c.newEnd)) { return; }
 
-            const change = _difference(before, after);
-            const range = monaco.Range.fromPositions(model.getPositionAt(change.start), model.getPositionAt(change.end));
-            const delta = after.length - before.length;
+            const edits = changes.map(function (c) {
+                // whole lines with their line ends; at the end of the text, where the last has none, the one before
+                const atEnd = c.end === before.length && c.start > 0;
+                const linesOf = (lines, start, end) => lines.slice(start, end).map(line => atEnd ? eol + line : line + eol).join('');
+                const isAll = c.end === before.length && !atEnd;
+                const old = isAll ? before.join(eol) : linesOf(before, c.start, c.end);
+                const text = isAll ? after.join(eol) : linesOf(after, c.newStart, c.newEnd);
+                const part = _difference(old, text);
+                const base = atEnd ? model.getOffsetAt({ lineNumber: c.start, column: before[c.start - 1].length + 1 })
+                    : model.getOffsetAt({ lineNumber: c.start + 1, column: 1 });
+                return {
+                    range: monaco.Range.fromPositions(model.getPositionAt(base + part.start), model.getPositionAt(base + part.end)),
+                    text: text.slice(part.start, text.length - (old.length - part.end))
+                };
+            });
 
-            // where the characters around a caret are afterwards. Not left to monaco: a selection would grow by a line
-            // put in at its edge. Within the changed range line and column stay.
-            // ponytail: one range, so a text changed on both sides of the caret with lines added above it moves the caret
-            // to another line; a diff by lines with an edit per change if hosts apply such texts to files being typed in
-            const track = function (line, column, isEnd) {
-                const position = { lineNumber: line, column: column };
-                const offset = model.getOffsetAt(position);
-                const inserted = change.start === change.end;
-                const moves = offset > change.end || (offset === change.end && !(inserted && isEnd));
-                return () => moves ? model.getPositionAt(offset + delta) : model.validatePosition(position);
+            // Not left to monaco: a selection would grow by a line put in at its edge, and a caret in a changed line
+            // would keep its column only
+            const placeAfter = function (line, column, isSelectionEnd) {
+                // a selection up to the start of a line ends with the line above
+                const above = isSelectionEnd && column === 1 && line > 1;
+                const place = _placeAfter(before, after, changes, above ? line - 2 : line - 1, column - 1, isSelectionEnd);
+                return above ? { lineNumber: place.line + (place.removed ? 1 : 2), column: 1 } : { lineNumber: place.line + 1, column: place.column + 1 };
             };
             const selections = editor.getSelections().map(function (s) {
                 const backwards = s.getDirection() === monaco.SelectionDirection.RTL;
-                // what is appended to the text comes after a caret at its end
-                const isEnd = s.isEmpty() && change.end === before.length;
-                const anchor = track(s.selectionStartLineNumber, s.selectionStartColumn, isEnd || (!s.isEmpty() && backwards));
-                const caret = track(s.positionLineNumber, s.positionColumn, isEnd || (!s.isEmpty() && !backwards));
-                return () => monaco.Selection.fromPositions(anchor(), caret());
+                return [placeAfter(s.selectionStartLineNumber, s.selectionStartColumn, !s.isEmpty() && backwards),
+                    placeAfter(s.positionLineNumber, s.positionColumn, !s.isEmpty() && !backwards)];
             });
 
+            // the first line that is seen, if only in part
             const scrollTop = editor.getScrollTop();
-            const lowerEdge = line => range.endColumn === 1 ? editor.getTopForLineNumber(line) : editor.getBottomForLineNumber(line);
-            const edge = lowerEdge(range.endLineNumber);
+            let first = 1;
+            for (let last = before.length; first < last;) {
+                const middle = Math.ceil((first + last) / 2);
+                if (editor.getTopForLineNumber(middle) <= scrollTop) { first = middle; } else { last = middle - 1; }
+            }
+            const firstTop = editor.getTopForLineNumber(first);
 
             // on the model, not the editor: a read only editor takes no edits. No selections are handed over with it:
             // monaco would scroll to the caret.
             model.pushStackElement();
-            model.pushEditOperations(editor.getSelections(), [{ range: range, text: after.slice(change.start, change.end + delta) }], () => null);
+            model.pushEditOperations(editor.getSelections(), edits, () => null);
             model.pushStackElement();
-            editor.setSelections(selections.map(selection => selection()));
+            editor.setSelections(selections.map(places => monaco.Selection.fromPositions(...places.map(p => model.validatePosition(p)))));
 
-            if (edge <= scrollTop) {
-                editor.setScrollTop(scrollTop + lowerEdge(model.getPositionAt(change.end + delta).lineNumber) - edge);
-            }
+            const moved = editor.getTopForLineNumber(placeAfter(first, 1, false).lineNumber) - firstTop;
+            if (moved !== 0) { editor.setScrollTop(scrollTop + moved); }
         },
         /** For an editor that is still loading; one that is up keeps what the user typed. */
         setPendingValue: function (id, value) {
