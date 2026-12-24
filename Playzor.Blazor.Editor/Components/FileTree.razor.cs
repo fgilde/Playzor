@@ -72,7 +72,12 @@ public partial class FileTree
             {
                 Text = entry.Segments[depth],
                 Value = entry.File.Path,
-                Icon = entry.File.Type == CodeFileType.CSharp ? Icons.Material.Outlined.DataObject : Icons.Material.Outlined.Code,
+                Icon = entry.File.Type switch
+                {
+                    CodeFileType.CSharp => Icons.Material.Outlined.DataObject,
+                    CodeFileType.Text => Icons.Material.Outlined.Description,
+                    _ => Icons.Material.Outlined.Code
+                },
             });
         }
 

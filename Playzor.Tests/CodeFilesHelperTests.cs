@@ -1,4 +1,6 @@
-﻿using NUnit.Framework;
+﻿using System.IO;
+using System.Linq;
+using NUnit.Framework;
 using Playzor.Blazor.Editor.Services;
 
 namespace Playzor.Tests;
@@ -12,6 +14,13 @@ public class CodeFilesHelperTests
     [TestCase("Services/My/Deep/Service.cs", "Services/My/Deep/Service.cs")]
     [TestCase("Header", "Header.razor")]
     [TestCase(" Components/Card.razor ", "Components/Card.razor")]
+    [TestCase("app.json", "app.json")]
+    [TestCase("wwwroot/css/site.css", "wwwroot/css/site.css")]
+    [TestCase("docker-compose.yml", "docker-compose.yml")]
+    [TestCase("Dockerfile", "Dockerfile")]
+    [TestCase("api/Dockerfile", "api/Dockerfile")]
+    [TestCase("my-assets/data.json", "my-assets/data.json")]
+    [TestCase("Folder/File.txt", "Folder/File.txt")]
     public void NormalizeCodeFilePath_ValidPaths(string input, string expected)
     {
         var result = CodeFilesHelper.NormalizeCodeFilePath(input, out var error);
@@ -24,7 +33,12 @@ public class CodeFilesHelperTests
     [TestCase("a//b.razor")]
     [TestCase("bad-folder/File.razor")]
     [TestCase("Folder/lowercase.razor")]
-    [TestCase("Folder/File.txt")]
+    [TestCase("../x.json")]
+    [TestCase("a//b.json")]
+    [TestCase("/rooted.json")]
+    [TestCase("bad name.json")]
+    [TestCase("x.png")]
+    [TestCase("my-assets/Card.razor")]
     [TestCase("")]
     [TestCase(null)]
     public void NormalizeCodeFilePath_InvalidPaths(string input)
@@ -43,5 +57,74 @@ public class CodeFilesHelperTests
             new Playzor.Core.CodeFile { Path = "Components/Card.razor", Content = "<div/>" },
         };
         Assert.That(CodeFilesHelper.ValidateCodeFilesForSnippetCreation(files), Is.Null);
+    }
+
+    [TestCase("Home.razor", "razor")]
+    [TestCase("Calc.cs", "csharp")]
+    [TestCase("app.json", "json")]
+    [TestCase("__Packages.ref", "json")]
+    [TestCase("site.css", "css")]
+    [TestCase("x.js", "javascript")]
+    [TestCase("README.md", "markdown")]
+    [TestCase("a.yml", "yaml")]
+    [TestCase("a.yaml", "yaml")]
+    [TestCase("api/Dockerfile", "dockerfile")]
+    [TestCase("notes.txt", "plaintext")]
+    [TestCase("logo.png", "plaintext")]
+    public void GetEditorLanguage_FollowsThePath(string path, string expected) =>
+        Assert.That(CodeFilesHelper.GetEditorLanguage(path), Is.EqualTo(expected));
+
+    [Test]
+    public void ValidateCodeFilesForSnippetCreation_AcceptsTextFiles()
+    {
+        var files = new[]
+        {
+            new Playzor.Core.CodeFile { Path = "__Main.razor", Content = "<h1>hello world</h1>" },
+            new Playzor.Core.CodeFile { Path = "data.json", Content = "{}" },
+            new Playzor.Core.CodeFile { Path = "my-assets/site.css", Content = "x" },
+            new Playzor.Core.CodeFile { Path = "api/Dockerfile", Content = "FROM x" },
+        };
+        Assert.That(CodeFilesHelper.ValidateCodeFilesForSnippetCreation(files), Is.Null);
+    }
+
+    [TestCase("../x.json")]
+    [TestCase("a//b.json")]
+    [TestCase("bad name.json")]
+    public void ValidateCodeFilesForSnippetCreation_RefusesBadTextFilePaths(string path)
+    {
+        var files = new[]
+        {
+            new Playzor.Core.CodeFile { Path = "__Main.razor", Content = "<h1>hello world</h1>" },
+            new Playzor.Core.CodeFile { Path = path, Content = "{}" },
+        };
+        Assert.That(CodeFilesHelper.ValidateCodeFilesForSnippetCreation(files), Is.Not.Null);
+    }
+
+    [TestCase("Dockerfile", true)]
+    [TestCase("api/Dockerfile", true)]
+    [TestCase(@"api\Dockerfile", true)]
+    [TestCase("app.json", true)]
+    [TestCase("a.YAML", true)]
+    [TestCase("Home.razor", true)]
+    [TestCase("__Packages.ref", true)]
+    [TestCase("notes", false)]
+    [TestCase("LICENSE", false)]
+    [TestCase("api/", false)]
+    [TestCase("logo.png", false)]
+    public void IsUploadable_FollowsTheName(string fileName, bool expected) =>
+        Assert.That(CodeFilesHelper.IsUploadable(fileName), Is.EqualTo(expected));
+
+    /// <summary>The upload dialog checks the extension before the editor sees a file.</summary>
+    [Test]
+    public void UploadExtensions_LetADockerfileThroughTheUploadDialog()
+    {
+        var extensions = CodeFilesHelper.UploadExtensions.ToArray();
+        var dialog = new MudBlazor.Extensions.Core.MudExFileRestrictions { Extensions = extensions };
+        Assert.That(dialog.IsExtensionAllowed(Path.GetExtension("Dockerfile")), Is.True);
+        Assert.That(dialog.IsExtensionAllowed(".json"), Is.True);
+        Assert.That(dialog.IsExtensionAllowed(".zip"), Is.True);
+        Assert.That(dialog.IsExtensionAllowed(".png"), Is.False);
+        // the dialog also maps every extension to a mime type
+        Assert.That(() => extensions.Select(Nextended.Core.MimeType.GetMimeType).ToList(), Throws.Nothing);
     }
 }

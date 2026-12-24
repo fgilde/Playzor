@@ -86,6 +86,19 @@ public class RazorCompilerTests
         Assert.That(r.Succeeded, Is.True);
     }
 
+    [Test] public async Task Text_files_are_ignored_and_need_no_using()
+    {
+        var request = Request(("__Main.razor", "<h1>x</h1>"), ("api/Dockerfile", "FROM x"), ("assets/site.css", "x {"));
+        Assert.That(request.Files.Skip(1).Select(f => f.Type), Has.All.EqualTo(CodeFileType.Text));   // inferred from the path
+        var r = await Compiler.CompileAsync(request);
+        Assert.That(r.Diagnostics, Is.Empty);
+        Assert.That(r.Succeeded, Is.True);
+    }
+
+    [Test] public void Two_text_files_may_not_share_a_path() =>
+        Assert.That(async () => await Compiler.CompileAsync(Request(("assets/site.css", "a"), (@"assets\site.css", "b"))),
+            Throws.ArgumentException);
+
     [Test] public async Task Files_that_are_not_code_are_ignored()
     {
         var r = await Compiler.CompileAsync(Request(("Home.razor", "<h1>x</h1>"), ("app.json", "{ not json"), ("wwwroot/site.css", "x"),

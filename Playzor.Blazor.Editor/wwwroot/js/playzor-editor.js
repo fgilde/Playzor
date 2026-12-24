@@ -295,6 +295,8 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
             const editor = _get(id);
             if (editor) {
                 monaco.editor.setModelLanguage(editor.getModel(), language);
+                const options = _createOptions.get(id);
+                if (options) { options.language = language; } // ensure() recreates with these
             }
         },
         setPosition: function (id, line, column) {

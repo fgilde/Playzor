@@ -12,6 +12,7 @@ public partial class CodeEditor : IDisposable
     private bool hasCodeChanged;
     private bool hasReadOnlyChanged;
     private bool hasThemeChanged;
+    private bool hasLanguageChanged;
 
     [Inject] public IJSInProcessRuntime JsRuntime { get; set; }
 
@@ -21,6 +22,9 @@ public partial class CodeEditor : IDisposable
     [Parameter] public string Code { get; set; }
 
     [Parameter] public CodeFileType CodeFileType { get; set; }
+
+    /// <summary>Monaco language id; wins over <see cref="CodeFileType"/> when set.</summary>
+    [Parameter] public string Language { get; set; }
 
     [Parameter] public bool ReadOnly { get; set; }
     [Parameter] public string Theme { get; set; }
@@ -32,6 +36,7 @@ public partial class CodeEditor : IDisposable
 
         if (parameters.TryGetValue<bool>(nameof(ReadOnly), out var readOnly)) hasReadOnlyChanged = ReadOnly != readOnly;
         if (parameters.TryGetValue<string>(nameof(Theme), out var theme)) hasThemeChanged = Theme != theme;
+        if (parameters.TryGetValue<string>(nameof(Language), out var language)) hasLanguageChanged = Language != language;
 
         return base.SetParametersAsync(parameters);
     }
@@ -53,21 +58,25 @@ public partial class CodeEditor : IDisposable
 
     protected override void OnAfterRender(bool firstRender)
     {
-        var newCode = Code;
-        if (newCode != null) Code = Regex.Replace(newCode, @"@code\s*\r?\n\s*{", "@code {");
+        // other files must leave the editor as they came in
+        var isRazor = GetLanguage() == "razor";
+        if (isRazor && Code != null) Code = Regex.Replace(Code, @"@code\s*\r?\n\s*{", "@code {");
 
         if (firstRender)
         {
             JsRuntime.InvokeVoid(PlayzorJs.Editor.Create, Id,
-                Code ?? CoreConstants.MainComponentDefaultFileContent, GetLanguage(), ReadOnly, Theme);
+                Code ?? (isRazor ? CoreConstants.MainComponentDefaultFileContent : string.Empty), GetLanguage(), ReadOnly, Theme);
         }
         else
         {
 	        if (hasCodeChanged)
 	        {
-		        var language = GetLanguage();
 		        JsRuntime.InvokeVoid(PlayzorJs.Editor.SetValue, Id, Code);
-		        JsRuntime.InvokeVoid(PlayzorJs.Editor.SetLanguage, Id, language);
+	        }
+	        if (hasCodeChanged || hasLanguageChanged)
+	        {
+		        // two files can hold the same text in different languages
+		        JsRuntime.InvokeVoid(PlayzorJs.Editor.SetLanguage, Id, GetLanguage());
 	        }
 	        if (hasReadOnlyChanged)
 	        {
@@ -84,7 +93,7 @@ public partial class CodeEditor : IDisposable
 
     private string GetLanguage()
     {
-        return CodeFileType == CodeFileType.CSharp ? "csharp" : "razor";
+        return Language ?? (CodeFileType == CodeFileType.CSharp ? "csharp" : "razor");
     }
 
     public async Task SelectLineAsync(int? line)

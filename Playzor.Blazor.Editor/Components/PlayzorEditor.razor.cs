@@ -917,10 +917,6 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task UploadAsync()
     {
-        var allowedExtensions = new List<string> { "zip", "rar" }
-            .Concat(CodeFilesHelper.ValidCodeFileExtensions.Select(e => e.Split('.').Last()))
-            .ToArray();
-
         var parameters = new DialogParameters
         {
             { nameof(MudExMessageDialog.Buttons), MudExDialogResultAction.OkCancel(L["Upload"]) },
@@ -934,10 +930,11 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                 uploadEdit.MinHeight = 250;
                 uploadEdit.MaxHeight = 250;
                 uploadEdit.ExternalProviderRendering = ExternalProviderRendering.ActionButtonsNewLine;
-                uploadEdit.ItemIsVisibleFunc = f => ShowHiddenFiles || new CodeFile { Path = f.FileName }.Type != CodeFileType.Hidden;
+                uploadEdit.ItemIsVisibleFunc = f => CodeFilesHelper.IsUploadable(f.FileName)
+                                                    && (ShowHiddenFiles || new CodeFile { Path = f.FileName }.Type != CodeFileType.Hidden);
                 uploadEdit.Style = MudExStyleBuilder.Default.WithMarginBottom(20, CssUnit.Pixels).WithHeight(400, CssUnit.Pixels).WithOverflow("auto").Style;
                 uploadEdit.AutoExtractArchive = true;
-                uploadEdit.Extensions = allowedExtensions;
+                uploadEdit.Extensions = CodeFilesHelper.UploadExtensions.ToArray();
             }, parameters, options =>
             {
                 options.Resizeable = true;
@@ -947,7 +944,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         if (res.DialogResult.Canceled) return;
 
-        await SetFilesAsync(res.Component.UploadRequests.Select(f => new CodeFile
+        await SetFilesAsync(res.Component.UploadRequests.Where(f => CodeFilesHelper.IsUploadable(f.FileName)).Select(f => new CodeFile
         {
             Path = f.FileName.Replace('\\', '/'),
             Content = Encoding.UTF8.GetString(f.Data)

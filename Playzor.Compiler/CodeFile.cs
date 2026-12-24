@@ -3,6 +3,7 @@ namespace Playzor.Core
 {
     using Playzor.Compiler;
     using System;
+    using System.Collections.Generic;
     using System.Text.Json.Serialization;
     using System.Xml.Linq;
 
@@ -15,6 +16,12 @@ namespace Playzor.Core
         public const string CsharpFileExtension = ".cs";
         /// <summary>Extension of the file that lists the packages; it is not compiled.</summary>
         public const string RefFileExtension = ".ref";
+        /// <summary>Name of the one text file without an extension.</summary>
+        public const string DockerfileName = "Dockerfile";
+
+        /// <summary>Extensions of the text files that are edited but not compiled, compared without case.</summary>
+        public static readonly IReadOnlySet<string> TextFileExtensions =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".json", ".css", ".js", ".md", ".txt", ".yml", ".yaml" };
 
         private CodeFileType? type;
 
@@ -38,6 +45,8 @@ namespace Playzor.Core
                     {
                         RazorFileExtension => CodeFileType.Razor,
                         CsharpFileExtension => CodeFileType.CSharp,
+                        _ when TextFileExtensions.Contains(extension)
+                               || System.IO.Path.GetFileName(this.Path) == DockerfileName => CodeFileType.Text,
                         _ => CodeFileType.Hidden
                     };
                 }
