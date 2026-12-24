@@ -371,7 +371,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private PlayzorStorageKeys _keys = PlayzorStorageKeys.Default;
     private bool _autoRunDone;
     private bool _compiledOnce;
-    private bool _ready;
+    private bool _sessionKnown; // the start has the files of the session: editors may start, the state may be stored
+    private bool _ready; // and the package search has ended as well
     private IPlayzorSnippetStore _resolvedStore;
     private IReadOnlyList<string> _storeSamples = Array.Empty<string>();
     private string _previewError;
@@ -499,14 +500,18 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         _swappingFiles--;
         _filesKnown.TrySetResult();
 
+        // no editor before this point: it would start on a text that is not the session's, and the next save would
+        // take that for the user's. The dock must not mount either: it reads the initial layout once, and blazor
+        // renders a component before its async initialization finished. Neither waits for the package search, which
+        // may answer late or never
+        _sessionKnown = true;
+        StateHasChanged();
+
         replacements = _replacements;
         var installed = await GetInstalledAsync();
         if (replacements == _replacements)
             _installedPackages = installed;
 
-        // no editor before this point: it would start on a text that is not the session's, and the next save would
-        // take that for the user's. The dock must not mount either: it reads the initial layout once, and blazor
-        // renders a component before its async initialization finished
         _ready = true;
 
         await base.OnInitializedAsync();
@@ -672,7 +677,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private async Task StoreStateAsync()
     {
         // while starting up it would overwrite the stored session, perhaps before it was read
-        if (!PersistState || !_filesKnown.Task.IsCompleted) return;
+        if (!PersistState || !_sessionKnown) return;
 
         await Storage.SetItemAsync(_keys.Code, CodeFiles);
         await Storage.SetItemAsync(_keys.OpenFiles, _openFiles.Where(f => f != null).ToList());
@@ -1347,13 +1352,35 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                Content = JsonConvert.SerializeObject(DefaultPackages ?? CoreConstants.DefaultPackages, CoreConstants.PackageSerializerSettings)
            });
 
+    /// <summary>
+    /// The packages of the reference file as the package search knows them. Never throws: when the search fails or
+    /// times out the user is told, and the packages come back as the file names them, so none counts as uninstalled.
+    /// </summary>
     private async Task<NugetPackage[]> GetInstalledAsync()
     {
-        var refFile = EnsureReferenceFile();
-        var tasks = JsonConvert.DeserializeObject<List<NugetPackage>>(refFile.Content)
-            .Select(x => PackageSearch.SearchForPackagesAsync(x.Id, 1));
-        var results = await Task.WhenAll(tasks);
-        return results.SelectMany(r => r.Data).ToArray();
+        var references = EnsureReferenceFile().Content;
+        try
+        {
+            var tasks = JsonConvert.DeserializeObject<List<NugetPackage>>(references)
+                .Select(x => PackageSearch.SearchForPackagesAsync(x.Id, 1));
+            var results = await Task.WhenAll(tasks);
+            return results.SelectMany(r => r.Data).ToArray();
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine(e.Message);
+            if (!_disposed)
+                Snackbar.Add(L["Could not look up the NuGet packages."], Severity.Warning);
+
+            try
+            {
+                return JsonConvert.DeserializeObject<NugetPackage[]>(references).Where(p => p?.Id != null).ToArray();
+            }
+            catch
+            {
+                return Array.Empty<NugetPackage>(); // a reference file that cannot be read names none
+            }
+        }
     }
 
     private static string TrimmedPackageText(NugetPackage package, int maxChars = 35)

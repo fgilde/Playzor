@@ -136,7 +136,7 @@
         @* the dock reads its initial layout exactly once, so it must not mount before the session
            is restored — blazor renders a component before its async initialization finished *@
         <MudHidden Breakpoint="Breakpoint.SmAndDown" Invert="false">
-            @if (_ready)
+            @if (_sessionKnown)
             {
             <MudExDockLayout @ref="_dock" Id="@DockId" Class="playzor-dock-host" ContainerStyle="@DockContainerStyleStr()"
                              InitialLayoutJson="@_initialLayoutJson" PopoutUrl="@PopoutUrl"
@@ -226,7 +226,7 @@
                 </MudSelect>
                 <div style="flex:1; min-height:150px;">
                     @* like the dock not before the files are known: an editor always starts on a text of the session *@
-                    @if (_ready && _activeCodeFile is { } active)
+                    @if (_sessionKnown && _activeCodeFile is { } active)
                     {
                         <CodeEditor Id="@MobileEditorId" Theme="@EditorTheme" Code="@(active.Content ?? string.Empty)" CodeIsStartOnly="true" CodeFileType="@active.Type"
                                     Language="@CodeFilesHelper.GetEditorLanguage(active.Path)" />

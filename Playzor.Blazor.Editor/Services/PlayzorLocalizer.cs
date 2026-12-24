@@ -179,6 +179,7 @@ public class PlayzorLocalizer : IStringLocalizer
             ["Not uploaded, because not supported or there twice: {0}"] = "Nicht hochgeladen, weil nicht unterstützt oder doppelt: {0}",
             ["Could not save the snippet."] = "Snippet konnte nicht gespeichert werden.",
             ["Could not load the sample."] = "Beispiel konnte nicht geladen werden.",
+            ["Could not look up the NuGet packages."] = "Die NuGet-Pakete konnten nicht abgefragt werden.",
             ["Processing"] = "Verarbeite",
             ["Error while compiling the code."] = "Fehler beim Kompilieren.",
             ["Enter file name"] = "Dateiname eingeben",

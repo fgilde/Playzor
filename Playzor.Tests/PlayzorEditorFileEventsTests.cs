@@ -406,6 +406,38 @@ public class PlayzorEditorFileEventsTests
     }
 
     [Test]
+    public async Task Files_set_while_the_package_search_fails_keep_their_packages()
+    {
+        const string packages = "[{\"id\":\"Some.Package\",\"version\":\"1.0.0\"}]";
+        var api = new HangingSearch();
+        await using var host = await HostAsync(Session(), api: api);
+        var replacing = host.InvokeAsync(() => host.Editor.SetFilesAsync([F(Main, "a"), F(Packages, packages)]));
+        await api.Asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        api.Answer.SetException(new System.Net.Http.HttpRequestException("offline"));
+        await replacing;
+
+        var installed = (NugetPackage[])typeof(PlayzorEditor).GetField("_installedPackages", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(host.Editor);
+        Assert.That(installed.Select(p => (p.Id, p.Version)), Is.EqualTo(new[] { ("Some.Package", "1.0.0") }));
+        Assert.That(host.Snackbar.ShownSnackbars.Single().Severity, Is.EqualTo(Severity.Warning));
+        await host.RunAsync();
+        Assert.That(_events, Is.Empty);
+        Assert.That(host.Editor.GetFiles().Select(f => f.Content), Is.EqualTo(new[] { "a", packages }));
+    }
+
+    [Test]
+    public async Task An_upload_is_reported_also_when_the_package_search_fails()
+    {
+        const string packages = "[{\"id\":\"Some.Package\",\"version\":\"1.0.0\"}]";
+        var api = new HangingSearch();
+        api.Answer.SetException(new System.Net.Http.HttpRequestException("offline"));
+        await using var host = await HostAsync(Session(), api: api);
+
+        await host.InvokeAsync(() => host.Editor.TakeUploadAsync([Upload(Main, "<h1>up</h1>"), Upload(Packages, packages)]));
+
+        Assert.That(_events, Is.EqualTo(new[] { $"saved {Main}=<h1>up</h1>", $"saved {Packages}={packages}" }));
+    }
+
+    [Test]
     public async Task Setting_the_same_files_again_does_not_mix_in_what_is_typed_meanwhile()
     {
         var files = Session(F("tab.json", "1"));

@@ -42,7 +42,9 @@ Two more things are needed, and the editor tells you when one is missing:
 * **A package proxy.** nuget.org answers without CORS headers, so a `.nupkg` cannot be fetched from
   the browser. Add [Playzor.Server](https://www.nuget.org/packages/Playzor.Server) and
   `app.MapPlayzorApi()`, or point the editor at a public playground:
-  `AddPlayzor(o => o.BaseAddress = PlayzorApiOptions.PlayzorNet)`.
+  `AddPlayzor(o => o.BaseAddress = PlayzorApiOptions.PlayzorNet)`. The editor does not wait for its
+  package search: the files are there at once, and when the search fails or times out the editor says
+  so and goes on with the packages as `__Packages.ref` names them.
 * **A preview page.** The compiled component runs in a second WebAssembly instance. Reference
   [Playzor.UserComponents](https://www.nuget.org/packages/Playzor.UserComponents), follow its
   readme, then point `CompiledPreviewUrl` at that route.

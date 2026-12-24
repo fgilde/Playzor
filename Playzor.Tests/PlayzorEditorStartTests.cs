@@ -33,11 +33,15 @@ public class PlayzorEditorStartTests
     /// <summary>What <c>OnInitializedAsync</c> waits for, in this order.</summary>
     public enum Step { SampleNames, StoredFiles, StoredTabs, StoredLayout, PackageSearch, Done }
 
+    /// <summary>How the package search of the start ends.</summary>
+    public enum Search { Answers, Throws, TimesOut }
+
     private static CodeFile F(string path, string content) => new() { Path = path, Content = content };
 
     private sealed class SlowStart : IPlayzorSnippetStore, IPlayzorApi, IAsyncDisposable
     {
         private readonly Dictionary<Step, TaskCompletionSource> _steps = Enum.GetValues<Step>().ToDictionary(s => s, _ => new TaskCompletionSource());
+        private readonly TaskCompletionSource _searchAsked = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ScriptRecorder _js = new();
         private readonly string _domId;
 
@@ -46,6 +50,17 @@ public class PlayzorEditorStartTests
         public EditorHost Host { get; private set; }
         public string Shown => Host.Monaco.GetValueOrDefault(_domId);
         public string Created => (string)Host.Js.Calls.First(c => c.Name == PlayzorJs.Editor.Create && (string)c.Args[0] == _domId).Args[1];
+        public int Creations => Host.Js.Calls.Count(c => c.Name == PlayzorJs.Editor.Create && (string)c.Args[0] == _domId);
+
+        /// <summary>The script calls that put text into the editor on screen.</summary>
+        public IEnumerable<string> TextSet => Host.Js.Calls
+            .Where(c => c.Name is PlayzorJs.Editor.SetValue or PlayzorJs.Editor.SetPendingValue && (string)c.Args[0] == _domId)
+            .Select(c => $"{c.Name} {c.Args[1]}");
+
+        public IEnumerable<Severity> Told => Host.Snackbar.ShownSnackbars.Select(s => s.Severity);
+        public string FileContent(string path) => Host.Editor.GetFiles().Single(f => f.Path == path).Content;
+        public IEnumerable<string> Installed => ((NugetPackage[])typeof(PlayzorEditor)
+            .GetField("_installedPackages", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Host.Editor)!).Select(p => p.Id);
 
         private SlowStart(Breakpoint screen) => _domId = screen == Breakpoint.Xs ? "playzor-editor-mobile" : "playzor-editor-ed-1";
 
@@ -94,7 +109,41 @@ public class PlayzorEditorStartTests
                 await Task.Delay(30);
         }
 
+        /// <summary>Lets everything before the package search answer and waits until the start asks it.</summary>
+        public async Task ReachSearchAsync()
+        {
+            await ReachAsync(Step.PackageSearch);
+            await _searchAsked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
         public Task SetFilesAsync(params CodeFile[] files) => Host.InvokeAsync(() => Host.Editor.SetFilesAsync(files));
+
+        public Task RenderPageAsync() => Host.InvokeAsync(() => { Host.Page.Render(); return Task.CompletedTask; });
+
+        /// <summary>The user types into the editor on screen, which has to be there.</summary>
+        public void Type(string text)
+        {
+            Assert.That(Host.Monaco, Does.ContainKey(_domId), "there is an editor to type into");
+            Host.Monaco[_domId] = text;
+        }
+
+        /// <summary>Every package search that waits ends like this.</summary>
+        public void EndSearch(Search search)
+        {
+            if (search == Search.Throws)
+                _steps[Step.PackageSearch].TrySetException(new System.Net.Http.HttpRequestException("offline"));
+            else if (search == Search.TimesOut)
+                _steps[Step.PackageSearch].TrySetCanceled(); // what a HttpClient does after its timeout
+            else
+                _steps[Step.PackageSearch].TrySetResult();
+        }
+
+        /// <summary>Every package search that waits ends like this, and the start with it.</summary>
+        public Task EndSearchAsync(Search search)
+        {
+            EndSearch(search);
+            return ReachAsync(Step.Done);
+        }
 
         async Task<IReadOnlyList<string>> IPlayzorSnippetStore.GetSampleNamesAsync(CancellationToken cancellationToken)
         {
@@ -104,6 +153,9 @@ public class PlayzorEditorStartTests
 
         async Task<NugetResponse> IPlayzorApi.SearchPackagesAsync(string searchString, int take, int skip, CancellationToken cancellationToken)
         {
+            if (string.IsNullOrEmpty(searchString))
+                throw new ArgumentException("Search string cannot be null or empty.", nameof(searchString)); // as PlayzorApi
+            _searchAsked.TrySetResult();
             await _steps[Step.PackageSearch].Task;
             return new NugetResponse { Data = [new NugetPackage { Id = searchString, Version = "1.0.0" }] };
         }
@@ -162,9 +214,10 @@ public class PlayzorEditorStartTests
 
     [Test, Combinatorial]
     public async Task A_run_during_the_start_waits_for_the_files(
-        [Values] Source source, [Values(Step.SampleNames, Step.StoredFiles, Step.PackageSearch)] Step step)
+        [Values] Source source, [Values(Step.SampleNames, Step.StoredFiles, Step.PackageSearch)] Step step,
+        [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
     {
-        await using var start = await SlowStart.BeginAsync(source, Breakpoint.Lg);
+        await using var start = await SlowStart.BeginAsync(source, screen);
         await start.ReachAsync(step);
         var run = start.Host.RunAsync();
         await start.ReachAsync(Step.Done);
@@ -211,5 +264,194 @@ public class PlayzorEditorStartTests
         Assert.That(start.Shown, Is.EqualTo("sample"));
         Assert.That(start.Host.Editor.GetFiles().Single(f => f.Path == Main).Content, Is.EqualTo("sample"));
         Assert.That(start.Events, Is.EqualTo(new[] { $"saved {Main}=sample", $"saved {Packages}=[]" }));
+    }
+
+    [Test, Combinatorial]
+    public async Task The_editor_does_not_wait_for_the_package_search(
+        [Values] Source source, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        var expected = source == Source.StoredOffered ? "<h1>default</h1>" : Mine;
+        await using var start = await SlowStart.BeginAsync(source, screen);
+        await start.ReachSearchAsync();
+
+        Assert.That(start.Shown, Is.EqualTo(expected), "without a render from outside");
+        await start.RenderPageAsync();
+        Assert.That(start.Shown, Is.EqualTo(expected));
+        Assert.That(start.Created, Is.EqualTo(expected));
+        Assert.That(start.Host.Editor.HasStoredSession, Is.EqualTo(source == Source.StoredOffered));
+        Assert.That(start.Told, Is.Empty);
+        Assert.That(start.Events, Is.Empty);
+
+        // the search answers at last: the editor that is there stays as it is
+        await start.EndSearchAsync(Search.Answers);
+        await start.RenderPageAsync();
+        Assert.That(start.Creations, Is.EqualTo(1));
+        Assert.That(start.TextSet, Is.Empty);
+        Assert.That(start.Shown, Is.EqualTo(expected));
+    }
+
+    [Test, Combinatorial]
+    public async Task However_the_package_search_ends_the_files_stay_and_a_failure_is_told(
+        [Values] Source source, [Values] Search search, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        var expected = source == Source.StoredOffered ? "<h1>default</h1>" : Mine;
+        await using var start = await SlowStart.BeginAsync(source, screen);
+        await start.ReachSearchAsync();
+        await start.EndSearchAsync(search);
+        await start.RenderPageAsync();
+
+        Assert.That(start.Created, Is.EqualTo(expected));
+        Assert.That(start.Shown, Is.EqualTo(expected), "also the dock is there");
+        Assert.That(start.Creations, Is.EqualTo(1));
+        Assert.That(start.Told, Is.EqualTo(search == Search.Answers ? [] : new[] { Severity.Warning }));
+        Assert.That(start.Installed, Is.EqualTo(new[] { "Some.Package" }), "the packages of the reference file stay installed");
+        var packages = start.FileContent(Packages);
+
+        await start.Host.RunAsync();
+        Assert.That(start.FileContent(Main), Is.EqualTo(expected));
+        Assert.That(start.FileContent(Packages), Is.EqualTo(packages));
+        // the host has its own files and hears of the others once, as after a search that answered
+        Assert.That(start.Events, Is.EqualTo(source == Source.Files ? [] : new[] { $"saved {Main}={expected}", $"saved {Packages}={packages}" }));
+        start.Events.Clear();
+        await start.Host.RunAsync();
+        Assert.That(start.Events, Is.Empty);
+        Assert.That(start.Told.Count(), Is.EqualTo(search == Search.Answers ? 0 : 1));
+    }
+
+    [Test, Combinatorial]
+    public async Task Text_typed_while_the_package_search_waits_stays_and_is_reported_once(
+        [Values] Search search, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.Files, screen);
+        await start.ReachSearchAsync();
+        start.Type("typed");
+        await start.RenderPageAsync();
+        await start.EndSearchAsync(search);
+        await start.RenderPageAsync();
+
+        Assert.That(start.Shown, Is.EqualTo("typed"));
+        Assert.That(start.TextSet, Is.Empty, "the end of the search puts no text into the editor");
+        Assert.That(start.Creations, Is.EqualTo(1));
+
+        await start.Host.RunAsync();
+        await start.RenderPageAsync();
+        Assert.That(start.Events, Is.EqualTo(new[] { $"saved {Main}=typed" }));
+        Assert.That(start.FileContent(Main), Is.EqualTo("typed"));
+        Assert.That(start.Shown, Is.EqualTo("typed"));
+        // an editor that is up ignores a pending value, see playzor-editor.js
+        Assert.That(start.TextSet, Has.None.StartsWith(PlayzorJs.Editor.SetValue + " "));
+        start.Events.Clear();
+        await start.Host.RunAsync();
+        Assert.That(start.Events, Is.Empty);
+    }
+
+    /// <summary>The run waits for the packages as it does on a wide screen, and takes what is typed until it saves.</summary>
+    [Test, Combinatorial]
+    public async Task A_run_while_the_package_search_waits_reports_what_is_typed_until_it_saves(
+        [Values] bool withCtrlS, [Values] Search search, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.Files, screen);
+        await start.ReachSearchAsync();
+        start.Type("typed");
+        var run = withCtrlS ? start.Host.RunAsync() : start.Host.InvokeAsync("CompileAsync");
+        start.Type("typed more");
+        await start.RenderPageAsync();
+        Assert.That(start.Events, Is.Empty, "the run waits for the packages");
+
+        await start.EndSearchAsync(search);
+        await run;
+        await start.RenderPageAsync();
+
+        Assert.That(start.Shown, Is.EqualTo("typed more"));
+        Assert.That(start.TextSet, Has.None.StartsWith(PlayzorJs.Editor.SetValue + " "));
+        Assert.That(start.Creations, Is.EqualTo(1));
+        Assert.That(start.Events, Is.EqualTo(new[] { $"saved {Main}=typed more" }));
+        Assert.That(start.FileContent(Packages), Is.EqualTo(SomePackage));
+        Assert.That(start.Installed, Is.EqualTo(new[] { "Some.Package" }));
+        start.Events.Clear();
+        await start.Host.RunAsync();
+        Assert.That(start.Events, Is.Empty);
+    }
+
+    [TestCase(Breakpoint.Xs)]
+    [TestCase(Breakpoint.Lg)]
+    public async Task A_stored_session_restored_while_the_package_search_waits_is_shown_and_reported(Breakpoint screen)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.StoredOffered, screen);
+        await start.ReachSearchAsync();
+        Assert.That(start.Shown, Is.EqualTo("<h1>default</h1>"));
+
+        var restoring = start.Host.InvokeAsync(() => start.Host.Editor.RestoreStoredSessionAsync());
+        await start.ReachAsync(Step.Done);
+        await restoring;
+
+        Assert.That(start.Shown, Is.EqualTo(Mine));
+        Assert.That(start.Host.Editor.HasStoredSession, Is.False);
+        await start.Host.RunAsync();
+        Assert.That(start.FileContent(Main), Is.EqualTo(Mine));
+        Assert.That(start.Events, Is.EqualTo(new[] { $"saved {Main}={Mine}", $"saved {Packages}={SomePackage}" }));
+    }
+
+    [Test, Combinatorial]
+    public async Task The_auto_run_waits_for_the_package_search_and_also_runs_after_one_that_failed(
+        [Values] Search search, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        var compiled = 0;
+        await using var start = await SlowStart.BeginAsync(Source.Files, screen, new()
+        {
+            [nameof(PlayzorEditor.AutoRun)] = true,
+            [nameof(PlayzorEditor.OnCompiled)] = EventCallback.Factory.Create<CompileToAssemblyResult>(this, () => compiled++),
+        });
+        await start.ReachSearchAsync();
+        await start.RenderPageAsync();
+        await Task.Delay(700); // longer than the auto run gives monaco
+        Assert.That(compiled, Is.Zero);
+
+        await start.EndSearchAsync(search);
+        for (var i = 0; i < 100 && compiled == 0; i++)
+            await Task.Delay(50);
+        Assert.That(compiled, Is.EqualTo(1));
+        Assert.That(start.Events, Is.Empty);
+    }
+
+    /// <summary>Nothing can be looked up then, which is told like a search that failed.</summary>
+    [Test, Combinatorial]
+    public async Task A_reference_file_that_cannot_be_read_does_not_stop_the_start(
+        [Values("not json", "null", "[null]", "[{}]", null)] string packages, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.Files, screen, new() { [nameof(PlayzorEditor.Files)] = new[] { F(Main, Mine), F(Packages, packages) } });
+        await start.ReachAsync(Step.Done);
+
+        Assert.That(start.Shown, Is.EqualTo(Mine));
+        Assert.That(start.Told, Is.EqualTo(new[] { Severity.Warning }));
+        Assert.That(start.Installed, Is.Empty);
+        await start.Host.RunAsync();
+        Assert.That(start.FileContent(Packages), Is.EqualTo(packages));
+        Assert.That(start.Events, Is.Empty);
+    }
+
+    [Test]
+    public async Task Leaving_during_the_start_does_not_overwrite_the_stored_session()
+    {
+        var start = await SlowStart.BeginAsync(Source.StoredOffered, Breakpoint.Lg);
+        await start.ReachAsync(Step.SampleNames);
+        await start.DisposeAsync();
+        await start.ReachSearchAsync();
+
+        Assert.That(start.Storage[PlayzorStorageKeys.Default.Code], Does.Contain("MINE"));
+    }
+
+    [TestCase(Search.Throws)]
+    [TestCase(Search.TimesOut)]
+    public async Task A_package_search_that_fails_after_the_editor_is_gone_is_told_to_nobody(Search search)
+    {
+        var start = await SlowStart.BeginAsync(Source.Files, Breakpoint.Xs);
+        await start.ReachSearchAsync();
+        var snackbar = start.Host.Snackbar;
+        await start.DisposeAsync();
+        start.EndSearch(search);
+        await Task.Delay(30);
+
+        Assert.That(snackbar.ShownSnackbars, Is.Empty);
     }
 }
