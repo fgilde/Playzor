@@ -188,8 +188,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// Keeps the dock layout in local storage under <see cref="StateKey"/> and starts with it, also when
     /// <see cref="PersistState"/> is off and when <see cref="Files"/> is set. Only the layout: never the content of a
     /// file, and not the tabs of files other than the main one, so sessions with other files can share it. A stored
-    /// layout that cannot be read, or whose panels are not those the editor shows (<see cref="Panels"/>), is not
-    /// used; a layout in which a panel is closed is not remembered, the one before stays.
+    /// layout that cannot be read or has no main tab is not used. A panel the user closed stays closed (the panels
+    /// menu and <see cref="ResetLayoutAsync"/> bring it back; without the panels and the layout button in
+    /// <see cref="ToolButtons"/> such a layout is not kept); a panel in it that this editor does not show
+    /// (<see cref="Panels"/>) is left out.
     /// </summary>
     [Parameter]
     public bool RememberLayout { get; set; }
@@ -1776,14 +1778,13 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private const string RememberedMainPanelId = "ed:main";
 
     /// <summary>
-    /// A dock layout for sessions with other files: the tabs of the files are taken out, groups they leave empty
-    /// too, and the main tab goes from one id to the other. Used in both directions, to remember a layout and to
-    /// start with a remembered one.
+    /// A dock layout for sessions with other files: the tabs of the files and the panels this editor does not show
+    /// (<see cref="Panels"/>, no NuGet) are taken out, groups they leave empty too, and the main tab goes from one
+    /// id to the other. Used in both directions, to remember a layout and to start with a remembered one.
     /// </summary>
     /// <returns>
-    /// Null for a layout that is none of this editor's: it cannot be read, has no main tab, lacks a panel the
-    /// editor shows from the start (one the user closed counts), or has a panel the editor does not show, which
-    /// the dock could fill with nothing.
+    /// Null for a layout that is none of this editor's: it cannot be read or has no main tab. Also for one with a
+    /// panel closed when the editor has neither the panels nor the layout menu.
     /// </returns>
     private string WithMainPanelAs(string layoutJson, string from, string to)
     {
@@ -1800,15 +1801,21 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (layout["panels"] is not JObject panels || layout["grid"]?["root"] is not JObject)
             return null;
 
-        var fileTabs = panels.Properties().Select(p => p.Name).Where(id => id.StartsWith("ed:") && id != from).ToHashSet();
-        foreach (var id in fileTabs)
+        // out: the tabs of the other files, and a panel of the editor's that this editor does not show, which the
+        // dock could fill with nothing. A panel that is missing was closed, the panels menu has it. What else is
+        // there is a panel of the host (ChildContent) and stays.
+        var removed = panels.Properties().Select(p => p.Name)
+            .Where(id => id != from && (id.StartsWith("ed:") || StaticPanels.TryGetValue(id, out var own) && !HasPanel(own.Panel))).ToHashSet();
+        foreach (var id in removed)
             panels.Remove(id);
 
-        // the packages panel is opened on demand, the others are there from the start
-        var shown = AvailablePanels.Select(p => p.Key).ToHashSet();
-        if (panels[from] is not JObject main
-            || shown.Any(id => panels[id] == null && StaticPanels[id].Panel != PlayzorPanels.Packages)
-            || panels.Properties().Any(p => p.Name != from && !shown.Contains(p.Name)))
+        if (panels[from] is not JObject main)
+            return null;
+
+        // a closed panel comes back from the panels menu or from the reset in the layout menu. An editor that has
+        // neither keeps no layout with a panel closed: it would be closed at every start (packages: opened on demand)
+        if (!HasButton(PlayzorToolButtons.Panels) && !HasButton(PlayzorToolButtons.Layout)
+            && AvailablePanels.Any(p => p.Value.Panel != PlayzorPanels.Packages && panels[p.Key] == null))
             return null;
 
         // the main tab by its other name; its title is the name of a file, which a remembered layout does not keep
@@ -1825,11 +1832,11 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         var emptied = new HashSet<string>();
         foreach (var group in layout.Descendants().OfType<JObject>().Where(o => o["views"] is JArray).ToList())
         {
-            var views = group["views"].Select(v => (string)v).Where(v => !fileTabs.Contains(v)).Select(v => v == from ? to : v).ToList();
+            var views = group["views"].Select(v => (string)v).Where(v => !removed.Contains(v)).Select(v => v == from ? to : v).ToList();
             hasMain |= views.Contains(to);
             group["views"] = new JArray(views);
             if ((string)group["activeView"] is { } active)
-                group["activeView"] = active == from ? to : fileTabs.Contains(active) ? views.FirstOrDefault() : active;
+                group["activeView"] = active == from ? to : removed.Contains(active) ? views.FirstOrDefault() : active;
             if (views.Count > 0) continue;
 
             // a group that held tabs of files only: out of the grid, and so is a branch it was alone in

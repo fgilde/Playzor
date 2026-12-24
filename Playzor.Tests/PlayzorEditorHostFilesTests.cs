@@ -123,7 +123,23 @@ public class PlayzorEditorHostFilesTests
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args)
         {
             Calls.Add((identifier, args));
-            return ValueTask.FromResult(identifier == "toJSON" ? (TValue)(object)Layout : default);
+            var panels = JObject.Parse(Layout)["panels"] as JObject;
+            if (identifier == "addPanelByOptions" && panels != null)
+            {
+                // as dockview: the panel, and a group of its own for it
+                var id = (string)JObject.Parse((string)args[0])["id"];
+                var layout = (JObject)panels.Parent!.Parent!;
+                panels[id!] = new JObject { ["id"] = id, ["contentComponent"] = id, ["title"] = id };
+                ((JArray)layout["grid"]!["root"]!["data"]!).Add(JObject.Parse(Leaf("added", 100, id)));
+                Layout = layout.ToString(Newtonsoft.Json.Formatting.None);
+            }
+
+            return ValueTask.FromResult(identifier switch
+            {
+                "toJSON" => (TValue)(object)Layout,
+                "getPanelIds" => (TValue)(object)(panels?.Properties().Select(p => p.Name).ToArray() ?? []),
+                _ => default,
+            });
         }
 
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object[] args) => InvokeAsync<TValue>(identifier, args);
@@ -931,8 +947,6 @@ public class PlayzorEditorHostFilesTests
         yield return new TestCaseData("{}").SetName("{m}(empty)");
         yield return new TestCaseData("[1]").SetName("{m}(an array)");
         yield return new TestCaseData(Layout("4", Fixed)).SetName("{m}(no main tab)");
-        yield return new TestCaseData(Layout("1", Leaf("1", 777, "ed:main"), Leaf("2", 250, "files"), Leaf("3", 300, "errors", "console"))).SetName("{m}(no preview)");
-        yield return new TestCaseData(Layout("1", Leaf("1", 777, "ed:main"), Leaf("2", 250, "files"), Leaf("3", 300, "errors"), Leaf("4", 580, "preview"))).SetName("{m}(no console, which the user closed)");
         yield return new TestCaseData(Remembered.Replace("\"views\":[\"ed:main\"]", "\"views\":[]")).SetName("{m}(the main tab in no group)");
         yield return new TestCaseData(Remembered.Replace("\"root\"", "\"trunk\"")).SetName("{m}(no grid)");
     }
@@ -945,8 +959,10 @@ public class PlayzorEditorHostFilesTests
         Assert.That(await StartLayoutAsync(host), Is.EqualTo(First));
     }
 
+    private static IEnumerable<string> PanelsOf(string layout) => ((JObject)JObject.Parse(layout)["panels"]!).Properties().Select(p => p.Name);
+
     [Test]
-    public async Task A_layout_without_a_panel_the_editor_shows_is_not_remembered_and_the_one_before_stays()
+    public async Task A_layout_with_closed_panels_is_remembered()
     {
         var (js, storage) = Browser(Remembered);
         await using var host = await HostAsync(Session(F("app.json", "{}")), Remembering(), js, Breakpoint.Lg);
@@ -954,7 +970,101 @@ public class PlayzorEditorHostFilesTests
 
         await host.InvokeAsync(() => host.Editor.OpenFileAsync("app.json"));
 
-        Assert.That(storage[Key], Is.EqualTo(Remembered));
+        Assert.That(PanelsOf(storage[Key]), Is.EquivalentTo(new[] { "ed:main", "files", "preview" }));
+    }
+
+    /// <summary>A remembered layout in which the user closed one panel: every other fixed panel in a group of its own.</summary>
+    private static string Without(string closed) =>
+        Layout("1", [Leaf("1", 777, "ed:main"), .. new[] { "files", "errors", "console", "preview" }.Where(p => p != closed).Select((p, i) => Leaf($"{i + 2}", 300, p))]);
+
+    /// <summary>What the panels menu of the tool bar lists.</summary>
+    private static IEnumerable<string> PanelsMenu(EditorHost host) =>
+        ((System.Collections.IEnumerable)typeof(PlayzorEditor).GetProperty("AvailablePanels", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host.Editor)!)
+        .Cast<object>().Select(entry => (string)entry.GetType().GetProperty("Key")!.GetValue(entry));
+
+    /// <summary>The packages panel is closed in every layout until it is asked for.</summary>
+    [TestCase("files")]
+    [TestCase("preview")]
+    [TestCase("errors")]
+    [TestCase("console")]
+    [TestCase("packages")]
+    public async Task A_panel_closed_in_the_remembered_layout_comes_back_from_the_panels_menu_and_is_remembered_again(string closed)
+    {
+        var (js, storage) = Browser(Without(closed));
+        await using var host = await HostAsync(Session(), Remembering(), js, Breakpoint.Lg);
+        var start = await StartLayoutAsync(host);
+        Assert.That(start, Does.Contain("777"), "the layout with the closed panel is the one to start with");
+        Assert.That(PanelsOf(start), Has.None.EqualTo(closed));
+        Assert.That(PanelsMenu(host), Does.Contain(closed));
+
+        var dock = await DockAsync(host, start);
+        await host.InvokeAsync("TogglePanelAsync", closed);
+
+        Assert.That(dock.Calls.Where(c => c.Name == "addPanelByOptions").Select(c => (string)JObject.Parse((string)c.Args[0])["id"]), Is.EqualTo(new[] { closed }));
+        Assert.That(PanelsOf(storage[Key]), Does.Contain(closed).And.Contain("ed:main"));
+    }
+
+    /// <summary>A host that turned both menus off left the user no way to a closed panel: such a layout would be a dead end at every start.</summary>
+    [Test]
+    public async Task Without_the_panels_and_the_layout_menu_a_layout_with_a_closed_panel_is_neither_used_nor_remembered()
+    {
+        var noMenus = Remembering(new() { [nameof(PlayzorEditor.ToolButtons)] = PlayzorToolButtons.All & ~(PlayzorToolButtons.Panels | PlayzorToolButtons.Layout) });
+        var (js, storage) = Browser(Without("files"));
+        await using (var host = await HostAsync(Session(F("app.json", "{}")), noMenus, js, Breakpoint.Lg))
+        {
+            Assert.That(await StartLayoutAsync(host), Is.EqualTo(First));
+
+            await DockAsync(host, Layout("1", Leaf("1", 570, "ed:" + Main), Leaf("2", 250, "files"), Leaf("3", 300, "errors"), Leaf("4", 580, "preview"))); // console closed
+            await host.InvokeAsync(() => host.Editor.OpenFileAsync("app.json"));
+            Assert.That(storage[Key], Is.EqualTo(Without("files")));
+
+            await DockAsync(host, WithAppJson);
+            await host.InvokeAsync(() => host.Editor.OpenFileAsync("app.json"));
+            Assert.That(PanelsOf(storage[Key]), Is.EquivalentTo(new[] { "ed:main", "files", "errors", "console", "preview" }), "a layout with every panel is remembered");
+        }
+
+        await using var next = await HostAsync(Session(), noMenus, js, Breakpoint.Lg);
+        Assert.That(await StartLayoutAsync(next), Does.Contain("570"), "and used");
+    }
+
+    [TestCase(PlayzorToolButtons.Panels)]
+    [TestCase(PlayzorToolButtons.Layout)]
+    public async Task With_one_of_the_two_menus_a_layout_with_a_closed_panel_is_used(PlayzorToolButtons menu)
+    {
+        var (js, _) = Browser(Without("files"));
+        await using var host = await HostAsync(Session(), Remembering(new() { [nameof(PlayzorEditor.ToolButtons)] = PlayzorToolButtons.Run | menu }), js, Breakpoint.Lg);
+        Assert.That(await StartLayoutAsync(host), Does.Contain("777"));
+    }
+
+    [Test]
+    public async Task A_reset_brings_the_panels_closed_in_the_remembered_layout_back()
+    {
+        var (js, storage) = Browser(Layout("1", Leaf("1", 777, "ed:main"))); // everything closed that can be
+        await using var host = await HostAsync(Session(), Remembering(new() { [nameof(PlayzorEditor.InitialLayoutJson)] = null }), js, Breakpoint.Lg);
+        Assert.That(PanelsOf(await StartLayoutAsync(host)), Is.EqualTo(new[] { "ed:" + Main }));
+
+        var dock = await DockAsync(host);
+        await host.InvokeAsync(host.Editor.ResetLayoutAsync);
+
+        Assert.That(PanelsOf((string)dock.Calls.Single(c => c.Name == "fromJSON").Args[0]), Is.EquivalentTo(new[] { "ed:" + Main, "files", "errors", "console", "preview" }));
+        Assert.That(storage, Is.Empty);
+    }
+
+    /// <summary>The editor cannot know the panels a host puts into the dock (ChildContent): it leaves them where they are.</summary>
+    [Test]
+    public async Task A_panel_of_the_host_stays_in_the_remembered_layout()
+    {
+        var (js, storage) = Browser();
+        await using (var host = await HostAsync(Session(F("app.json", "{}")), Remembering(), js, Breakpoint.Lg))
+        {
+            await DockAsync(host, Layout("1", [Leaf("1", 570, "ed:" + Main, "ed:app.json"), Leaf("9", 200, "publish"), .. Fixed]));
+            await host.InvokeAsync(() => host.Editor.OpenFileAsync("app.json"));
+        }
+
+        Assert.That(PanelsOf(storage[Key]), Does.Contain("publish"));
+
+        await using var next = await HostAsync(Session(), Remembering(), js, Breakpoint.Lg);
+        Assert.That(PanelsOf(await StartLayoutAsync(next)), Is.EquivalentTo(new[] { "ed:" + Main, "publish", "files", "errors", "console", "preview" }));
     }
 
     [Test]
@@ -965,13 +1075,36 @@ public class PlayzorEditorHostFilesTests
         Assert.That(await StartLayoutAsync(host), Does.Contain("777"));
     }
 
-    /// <summary>The dock has nothing to put into such a panel: it would stand there empty.</summary>
+    /// <summary>The dock has nothing to put into such a panel, it would stand there empty: the layout is used without it.</summary>
     [Test]
-    public async Task A_stored_layout_with_a_panel_the_editor_does_not_show_is_dropped()
+    public async Task A_stored_layout_is_used_without_a_panel_the_editor_does_not_show()
     {
         var (js, _) = Browser(Remembered);
         await using var host = await HostAsync(Session(), Remembering(new() { [nameof(PlayzorEditor.Panels)] = PlayzorPanels.All & ~PlayzorPanels.Console }), js, Breakpoint.Lg);
-        Assert.That(await StartLayoutAsync(host), Is.EqualTo(First));
+
+        var start = await StartLayoutAsync(host);
+        Assert.That(start, Does.Contain("777").And.Not.Contain("console"));
+        Assert.That(PanelsOf(start), Is.EquivalentTo(new[] { "ed:" + Main, "files", "errors", "preview" }));
+        var group = JObject.Parse(start).Descendants().OfType<JObject>().Single(o => (string)o["id"] == "3" && o["views"] != null);
+        Assert.That(group["views"]!.Select(v => (string)v), Is.EqualTo(new[] { "errors" }));
+        Assert.That((string)group["activeView"], Is.EqualTo("errors"), "console was the tab in front");
+    }
+
+    /// <summary>Without NuGet the editor has no packages panel: one that was open when the layout was remembered goes, a closed one changes nothing.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task A_stored_layout_is_used_without_the_packages_panel_when_there_is_no_nuget(bool packagesWereOpen)
+    {
+        var stored = packagesWereOpen
+            ? Layout("1", Leaf("1", 777, "ed:main"), Leaf("2", 250, "files"), Leaf("3", 300, "errors", "console"), Leaf("5", 200, "packages"), Leaf("4", 580, "preview"))
+            : Remembered;
+        var (js, _) = Browser(stored);
+        await using var host = await HostAsync(Session(), Remembering(), js, Breakpoint.Lg, nuGet: false);
+
+        var start = await StartLayoutAsync(host);
+        Assert.That(start, Does.Contain("777").And.Not.Contain("packages"));
+        Assert.That(PanelsOf(start), Is.EquivalentTo(new[] { "ed:" + Main, "files", "errors", "console", "preview" }));
+        Assert.That(JObject.Parse(start).Descendants().OfType<JObject>().Where(o => o["views"] != null).Select(o => (string)o["id"]), Is.EqualTo(new[] { "1", "2", "3", "4" }), "no group is left empty");
     }
 
     [Test]
