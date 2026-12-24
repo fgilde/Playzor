@@ -11,6 +11,7 @@
   </Folder>
   <Project Path="Playzor.Blazor/Playzor.Blazor.csproj" />
   <Project Path="Playzor.Blazor.Editor/Playzor.Blazor.Editor.csproj" />
+  <Project Path="Playzor.Compiler/Playzor.Compiler.csproj" />
   <Project Path="Playzor.Core/Playzor.Core.csproj" />
   <Project Path="Playzor.Server/Playzor.Server.csproj" />
   <Project Path="Playzor.Tests/Playzor.Tests.csproj" />

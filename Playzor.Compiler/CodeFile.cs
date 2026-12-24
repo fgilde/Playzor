@@ -1,5 +1,7 @@
-﻿namespace Playzor.Core
+﻿#nullable disable
+namespace Playzor.Core
 {
+    using Playzor.Compiler;
     using System;
     using System.Text.Json.Serialization;
     using System.Xml.Linq;
@@ -51,12 +53,12 @@
         private static string DefaultContent(CodeFile newCodeFile, string nameWithoutExtension)
         {
             if (newCodeFile.Type == CodeFileType.CSharp)
-                return string.Format(CoreConstants.DefaultCSharpFileContentFormat, nameWithoutExtension);
+                return string.Format(CompilerDefaults.DefaultCSharpFileContentFormat, nameWithoutExtension);
             if (newCodeFile.Type == CodeFileType.Razor)
             {
-                if (newCodeFile.Path == CoreConstants.ImportsFileName)
-                    return CoreConstants.DefaultImports;
-                return string.Format(CoreConstants.DefaultRazorFileContentFormat, nameWithoutExtension);
+                if (newCodeFile.Path == CompilerDefaults.ImportsFileName)
+                    return CompilerDefaults.DefaultImports;
+                return string.Format(CompilerDefaults.DefaultRazorFileContentFormat, nameWithoutExtension);
             }
             return string.Empty;
         }

@@ -14,6 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Playzor.Compiler\Playzor.Compiler.csproj" />
     <ProjectReference Include="..\Playzor.Core\Playzor.Core.csproj" />
     <ProjectReference Include="..\Playzor.Blazor.Editor\Playzor.Blazor.Editor.csproj" />
     <!-- referenced to keep the url encoder of the embed package and of the playground in sync -->

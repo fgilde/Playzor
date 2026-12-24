@@ -1,7 +1,9 @@
-﻿using System;
+﻿#nullable disable
+using System;
 
 namespace Playzor.Core
 {
+    using Playzor.Compiler;
     using System.IO;
     using Microsoft.AspNetCore.Razor.Language;
     using Microsoft.CodeAnalysis;
@@ -49,7 +51,7 @@ namespace Playzor.Core
             var file = Path.GetFileName(mappedLineSpan.Path);
             var line = mappedLineSpan.StartLinePosition.Line + 1; // roslyn is 0-based
 
-            if (file == CoreConstants.MainComponentFilePath)
+            if (file == CompilerDefaults.MainComponentFilePath)
             {
                 // the main component is compiled with injected lines in front of the user code:
                 // the two MudBlazor provider tags and the @page directive (the leading newline of

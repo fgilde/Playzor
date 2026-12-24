@@ -30,7 +30,7 @@ namespace Playzor.Core
         /// Namespace of the compiled snippet. Fixed: the preview swaps the assembly in under this
         /// identity, and every snippet saved so far declares it in its own .cs files.
         /// </summary>
-        public const string DefaultRootNamespace = "Try.UserComponents";
+        public const string DefaultRootNamespace = Playzor.Compiler.CompilerDefaults.RootNamespace;
         public NugetReferenceService NugetReferenceService { get; set; }
 
         private const string WorkingDirectory = "/TryMudEx/";

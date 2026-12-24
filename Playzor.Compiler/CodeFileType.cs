@@ -1,4 +1,5 @@
-﻿namespace Playzor.Core
+﻿#nullable disable
+namespace Playzor.Core
 {
     public enum CodeFileType
     {
