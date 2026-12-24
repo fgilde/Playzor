@@ -221,6 +221,28 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
         return available.width > 0 && Math.abs(available.width - dom.getBoundingClientRect().width) > 2;
     }
 
+    /** The one range of a text that has to change to make it the other: offsets in the text before. */
+    function _difference(before, after) {
+        const shorter = Math.min(before.length, after.length);
+        let start = 0, tail = 0;
+        while (start < shorter && before[start] === after[start]) { start++; }
+        while (tail < shorter && before[before.length - 1 - tail] === after[after.length - 1 - tail]) { tail++; }
+
+        // both overlap when text was only added or removed and repeats what is next to it: "<p>b</p>" put in above
+        // "<p>c</p>" could as well be "b</p>\n<p>" within it. Whole lines are what was meant.
+        if (start + tail > shorter) {
+            const line = before.lastIndexOf('\n', start - 1) + 1;
+            if (start > 0 && line >= shorter - tail) { start = line; }
+        }
+
+        // no cut between the two halves of a character
+        if (start > 0 && /[\uD800-\uDBFF]/.test(before[start - 1])) { start--; }
+        tail = Math.min(tail, shorter - start);
+        if (tail > 0 && /[\uDC00-\uDFFF]/.test(before[before.length - tail])) { tail--; }
+
+        return { start: start, end: before.length - tail };
+    }
+
     return {
         create: function (id, value, language, readOnly, theme) {
             if (!id) { return; }
@@ -287,9 +309,9 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
             }
         },
         /**
-         * A text from outside for an editor the user may be typing in: one edit over the whole model instead of
-         * setValue, so the undo history stays (ctrl+z brings the text before back) and the caret and the scroll
-         * position stay where the new text has them.
+         * A text from outside for an editor the user may be typing in: one edit of the range that differs, an undo
+         * step of its own. Caret and selections stay on the characters they are at, and a change above the first
+         * visible line leaves the seen lines where they are on screen.
          */
         applyValue: function (id, value) {
             const editor = _get(id);
@@ -298,25 +320,51 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
                 return;
             }
 
-            // monaco keeps a byte order mark out of the text on setValue only; in an edit it would be a character
-            const text = (value ?? '').replace(/^\uFEFF/, '');
+            // the model keeps the line ends it has, also in an edit, so the text is compared with those; a byte order
+            // mark is kept out by setValue only, in an edit it would be a character
             const model = editor.getModel();
-            if (model.getValue() === text) { return; }
+            const before = model.getValue();
+            const after = (value ?? '').replace(/^\uFEFF/, '').replace(/\r\n|\r|\n/g, model.getEOL());
+            if (before === after) { return; }
 
-            const selections = editor.getSelections();
+            const change = _difference(before, after);
+            const range = monaco.Range.fromPositions(model.getPositionAt(change.start), model.getPositionAt(change.end));
+            const delta = after.length - before.length;
+
+            // where the characters around a caret are afterwards. Not left to monaco: a selection would grow by a line
+            // put in at its edge. Within the changed range line and column stay.
+            // ponytail: one range, so a text changed on both sides of the caret with lines added above it moves the caret
+            // to another line; a diff by lines with an edit per change if hosts apply such texts to files being typed in
+            const track = function (line, column, isEnd) {
+                const position = { lineNumber: line, column: column };
+                const offset = model.getOffsetAt(position);
+                const inserted = change.start === change.end;
+                const moves = offset > change.end || (offset === change.end && !(inserted && isEnd));
+                return () => moves ? model.getPositionAt(offset + delta) : model.validatePosition(position);
+            };
+            const selections = editor.getSelections().map(function (s) {
+                const backwards = s.getDirection() === monaco.SelectionDirection.RTL;
+                // what is appended to the text comes after a caret at its end
+                const isEnd = s.isEmpty() && change.end === before.length;
+                const anchor = track(s.selectionStartLineNumber, s.selectionStartColumn, isEnd || (!s.isEmpty() && backwards));
+                const caret = track(s.positionLineNumber, s.positionColumn, isEnd || (!s.isEmpty() && !backwards));
+                return () => monaco.Selection.fromPositions(anchor(), caret());
+            });
+
             const scrollTop = editor.getScrollTop();
-            const scrollLeft = editor.getScrollLeft();
-            model.pushStackElement(); // an undo step of its own, not merged with what was typed last
-            const applied = editor.executeEdits('playzor-apply', [{ range: model.getFullModelRange(), text: text, forceMoveMarkers: true }], selections ?? undefined);
-            model.pushStackElement();
-            if (!applied) {
-                // a read only editor takes no edits, and has no typing to keep
-                editor.setValue(text);
-                return;
-            }
+            const lowerEdge = line => range.endColumn === 1 ? editor.getTopForLineNumber(line) : editor.getBottomForLineNumber(line);
+            const edge = lowerEdge(range.endLineNumber);
 
-            editor.setScrollTop(scrollTop);
-            editor.setScrollLeft(scrollLeft);
+            // on the model, not the editor: a read only editor takes no edits. No selections are handed over with it:
+            // monaco would scroll to the caret.
+            model.pushStackElement();
+            model.pushEditOperations(editor.getSelections(), [{ range: range, text: after.slice(change.start, change.end + delta) }], () => null);
+            model.pushStackElement();
+            editor.setSelections(selections.map(selection => selection()));
+
+            if (edge <= scrollTop) {
+                editor.setScrollTop(scrollTop + lowerEdge(model.getPositionAt(change.end + delta).lineNumber) - edge);
+            }
         },
         /** For an editor that is still loading; one that is up keeps what the user typed. */
         setPendingValue: function (id, value) {
