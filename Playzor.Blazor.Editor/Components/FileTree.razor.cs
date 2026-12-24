@@ -105,7 +105,7 @@ public partial class FileTree
         }
         if (Files.Any(f => string.Equals(f.Path, normalized, StringComparison.OrdinalIgnoreCase)))
         {
-            Snackbar.Add($"File '{normalized}' already exists.", Severity.Error);
+            Snackbar.Add(L["File '{0}' already exists.", normalized], Severity.Error);
             return;
         }
 
@@ -128,7 +128,7 @@ public partial class FileTree
         }
         if (Files.Any(f => string.Equals(f.Path, normalized, StringComparison.OrdinalIgnoreCase)))
         {
-            Snackbar.Add($"File '{normalized}' already exists.", Severity.Error);
+            Snackbar.Add(L["File '{0}' already exists.", normalized], Severity.Error);
             return;
         }
 

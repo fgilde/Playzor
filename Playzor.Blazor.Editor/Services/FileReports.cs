@@ -133,7 +133,9 @@ internal sealed class FileReports
                 }
                 catch (Exception e)
                 {
-                    _failures.Add(path);
+                    // a handler that said what the host has (Stored, Gone) before it failed: that stands, nothing is left to tell again
+                    if (!_settled.Contains(path))
+                        _failures.Add(path);
                     failed(path, e);
                 }
             }

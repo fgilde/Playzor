@@ -199,8 +199,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <summary>
     /// Dock layout to start with. Overrides a stored layout, and when it is null the editor uses
     /// its own default (files and editor side by side, errors and console below, preview right).
-    /// With <see cref="RememberLayout"/> the remembered layout comes first: this one is then the first layout and
-    /// the one <see cref="ResetLayoutAsync"/> brings back.
+    /// With <see cref="RememberLayout"/> it is only the first layout and the one <see cref="ResetLayoutAsync"/>
+    /// brings back: the layout of a restored session (<see cref="PersistState"/>) comes first, then the remembered
+    /// one, then this.
     /// </summary>
     [Parameter]
     public string InitialLayoutJson { get; set; }
@@ -393,14 +394,14 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         ArgumentException.ThrowIfNullOrEmpty(file.Path, nameof(file));
 
         var (path, text) = (file.Path, file.Content);
-        return ChangeFromOutsideAsync(() =>
+        return ChangeFromOutsideAsync(editors =>
         {
             var held = FileOfTab(path);
             if (expected != null && !CodeFilesHelper.IsSameText(path, GetFile(path)?.Content, expected)) return false;
 
             // the editors first: when the script fails, nothing has changed and nothing counts as stored
             var applied = new CodeFile { Path = path, Content = text };
-            foreach (var (domId, shown, content) in LiveEditors())
+            foreach (var (domId, shown, content) in editors)
             {
                 if (ReferenceEquals(shown, held) && !FileChangeTracker.IsSameText(applied, content))
                     JsRuntime.InvokeVoid(PlayzorJs.Editor.ApplyValue, domId, CodeEditor.TextToShow(applied));
@@ -428,14 +429,14 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
 
-        return ChangeFromOutsideAsync(() =>
+        return ChangeFromOutsideAsync(editors =>
         {
             var file = GetFile(path);
             if (file != null && expected != null && !CodeFilesHelper.IsSameText(path, file.Content, expected)) return false;
 
             if (path == _mainFile)
             {
-                foreach (var (domId, shown, content) in LiveEditors())
+                foreach (var (domId, shown, content) in editors)
                 {
                     if (shown.Path == path && !string.IsNullOrEmpty(content))
                         JsRuntime.InvokeVoid(PlayzorJs.Editor.ApplyValue, domId, string.Empty);
@@ -463,8 +464,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// A change of one file that comes from the host, in the queue of the reports to it: nothing is typed, saved or
     /// reported between what <paramref name="change"/> compares and what it sets.
     /// </summary>
-    /// <param name="change">Runs with the text of the editors collected, and without waiting for anything.</param>
-    private async Task<bool> ChangeFromOutsideAsync(Func<bool> change)
+    /// <param name="change">Runs with the text of the editors collected, gets them, and waits for nothing.</param>
+    private async Task<bool> ChangeFromOutsideAsync(Func<List<(string DomId, CodeFile File, string Content)>, bool> change)
     {
         // meant for the files of now: a replacement that is under way, or that comes while this waits, takes them away
         if (ReplacingSession) return false;
@@ -475,8 +476,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         {
             if (_disposed || replacement != _replacements) return false;
 
-            CollectAllEditorContent();
-            if (!change()) return false;
+            // editors that cannot be read may hold what was typed: nothing is compared with older text and nothing is overwritten
+            if (CollectAllEditorContent() is not { } editors || !change(editors)) return false;
 
             CodeFileNames = GetCodeFileNames();
             StateHasChanged(); // an editor that is still loading takes the text as its start
@@ -790,7 +791,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                 .Distinct()
                 .ToList();
 
-            var layout = InitialLayoutJson ?? await Storage.GetItemAsStringAsync(_keys.Layout);
+            // with RememberLayout InitialLayoutJson is the first layout only: the one of the session comes before it,
+            // and when the session has none, the start goes on to the remembered one
+            var layout = (RememberLayout ? null : InitialLayoutJson) ?? await Storage.GetItemAsStringAsync(_keys.Layout);
             if (string.IsNullOrWhiteSpace(layout) || layout == "{}")
                 layout = null;
 
@@ -894,11 +897,13 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         : CodeFiles.Keys.ToList();
 
     /// <summary>Pulls the current text of every live monaco instance back into the code files.</summary>
-    private void CollectAllEditorContent()
+    /// <returns>The editors as they were read; null when they could not be read, so the files may lack what was typed.</returns>
+    private List<(string DomId, CodeFile File, string Content)> CollectAllEditorContent()
     {
-        if (_swappingFiles > 0) return; // the text is that of the files on their way out
+        if (_swappingFiles > 0) return null; // the text is that of the files on their way out
 
-        foreach (var (_, file, content) in LiveEditors())
+        var editors = LiveEditors();
+        foreach (var (_, file, content) in editors ?? [])
         {
             file.Content = content;
 
@@ -906,6 +911,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             if (file.Path == _mainFile && !string.IsNullOrEmpty(content) && CodeFiles.TryAdd(_mainFile, file))
                 CodeFileNames = GetCodeFileNames();
         }
+
+        return editors;
     }
 
     /// <summary>
@@ -914,14 +921,14 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     private void ShowFilesInEditors()
     {
-        foreach (var (domId, file, content) in LiveEditors())
+        foreach (var (domId, file, content) in LiveEditors() ?? [])
         {
             if (!FileChangeTracker.IsSameText(file, content))
                 JsRuntime.InvokeVoid(PlayzorJs.Editor.SetValue, domId, CodeEditor.TextToShow(file));
         }
     }
 
-    /// <summary>The monaco instances that are up, with their file and the text they hold.</summary>
+    /// <summary>The monaco instances that are up, with their file and the text they hold; null when the script did not answer.</summary>
     private List<(string DomId, CodeFile File, string Content)> LiveEditors()
     {
         var editors = new List<(string, CodeFile, string)>();
@@ -934,7 +941,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         }
         catch
         {
-            return editors;
+            return null;
         }
 
         foreach (var (domId, content) in values ?? new Dictionary<string, string>())
@@ -1216,7 +1223,16 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (rename.OldPath == _mainFile) return;
         if (!CodeFiles.TryGetValue(rename.OldPath, out var oldFile)) return;
 
+        // the tree refuses the name of a file that is there, and cannot know the text typed into the empty tab of a
+        // main file that is none: collecting it makes it a file, which the rename must not overwrite
+        var free = !CodeFiles.ContainsKey(rename.NewPath);
         CollectAllEditorContent();
+        if (free && CodeFiles.ContainsKey(rename.NewPath))
+        {
+            Snackbar.Add(L["File '{0}' already exists.", rename.NewPath], Severity.Error);
+            return;
+        }
+
         CodeFiles.Remove(rename.OldPath);
         _editorDomIds.Remove(rename.OldPath); // see HandleDeleteFileAsync
         CodeFiles[rename.NewPath] = new CodeFile { Path = rename.NewPath, Content = oldFile.Content };
@@ -1832,14 +1848,16 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         var emptied = new HashSet<string>();
         foreach (var group in layout.Descendants().OfType<JObject>().Where(o => o["views"] is JArray).ToList())
         {
+            var before = group["views"].Count();
             var views = group["views"].Select(v => (string)v).Where(v => !removed.Contains(v)).Select(v => v == from ? to : v).ToList();
             hasMain |= views.Contains(to);
             group["views"] = new JArray(views);
             if ((string)group["activeView"] is { } active)
                 group["activeView"] = active == from ? to : removed.Contains(active) ? views.FirstOrDefault() : active;
-            if (views.Count > 0) continue;
+            // a group that had no views before is dockview's: the hidden place a popped out panel returns to
+            if (views.Count > 0 || before == 0) continue;
 
-            // a group that held tabs of files only: out of the grid, and so is a branch it was alone in
+            // a group that held nothing but what was taken out: gone, and so is a branch it was alone in
             emptied.Add((string)group["id"]);
             var node = group.Parent?.Parent as JObject;
             while (node?.Parent is JArray siblings)

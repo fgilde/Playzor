@@ -176,6 +176,7 @@ public class PlayzorLocalizer : IStringLocalizer
             // editor
             ["Snippet saved"] = "Snippet gespeichert",
             ["Could not save {0}."] = "{0} konnte nicht gespeichert werden.",
+            ["File '{0}' already exists."] = "Die Datei '{0}' gibt es schon.",
             ["Not uploaded, because not supported or there twice: {0}"] = "Nicht hochgeladen, weil nicht unterstützt oder doppelt: {0}",
             ["Could not save the snippet."] = "Snippet konnte nicht gespeichert werden.",
             ["Could not load the sample."] = "Beispiel konnte nicht geladen werden.",

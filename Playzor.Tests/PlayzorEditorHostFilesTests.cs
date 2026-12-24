@@ -286,6 +286,40 @@ public class PlayzorEditorHostFilesTests
         Assert.That(_events, Is.EqualTo(new[] { $"saved {Index}=typed" }));
     }
 
+    /// <summary>The tree cannot know the text: it is no file until it is collected. The editor then has a file of that name.</summary>
+    [TestCase(Breakpoint.Xs)]
+    [TestCase(Breakpoint.Lg)]
+    public async Task Renaming_a_file_to_a_main_file_that_is_none_is_refused_when_text_was_typed_into_its_tab(Breakpoint screen)
+    {
+        await using var host = await HostAsync([F("Old.razor", "old")], new() { [nameof(PlayzorEditor.MainFile)] = Index }, page: screen, nuGet: false);
+        if (screen == Breakpoint.Lg) await DockAsync(host);
+        host.Monaco[Dom(screen)] = "typed";
+
+        await host.InvokeAsync("HandleRenameFileAsync", ("Old.razor", Index));
+        await host.RunAsync();
+
+        Assert.That(host.Editor.GetFiles().Select(f => $"{f.Path}={f.Content}"), Is.EquivalentTo(new[] { $"{Index}=typed", "Old.razor=old" }));
+        Assert.That(host.Monaco[Dom(screen)], Is.EqualTo("typed"));
+        Assert.That(TextSet(host, PlayzorJs.Editor.SetValue), Is.Empty, "the undo history of the tab stays");
+        Assert.That(_events, Is.EqualTo(new[] { $"saved {Index}=typed" }));
+        Assert.That(host.Snackbar.ShownSnackbars.Select(s => s.Severity), Is.EqualTo(new[] { Severity.Error }));
+    }
+
+    [TestCase(Breakpoint.Xs)]
+    [TestCase(Breakpoint.Lg)]
+    public async Task Renaming_a_file_to_a_main_file_that_is_none_puts_it_into_the_empty_tab(Breakpoint screen)
+    {
+        await using var host = await HostAsync([F("Old.razor", "old")], new() { [nameof(PlayzorEditor.MainFile)] = Index }, page: screen, nuGet: false);
+        if (screen == Breakpoint.Lg) await DockAsync(host);
+
+        await host.InvokeAsync("HandleRenameFileAsync", ("Old.razor", Index));
+        await host.RunAsync();
+
+        Assert.That(host.Editor.GetFiles().Select(f => $"{f.Path}={f.Content}"), Is.EqualTo(new[] { $"{Index}=old" }));
+        Assert.That(host.Monaco[Dom(screen)], Is.EqualTo("old"));
+        Assert.That(host.Snackbar.ShownSnackbars, Is.Empty);
+    }
+
     [Test]
     public async Task The_tab_of_a_main_file_that_is_none_can_be_the_active_one()
     {
@@ -764,6 +798,52 @@ public class PlayzorEditorHostFilesTests
         Assert.That(_events, Is.Empty);
     }
 
+    /// <summary>The handler said what the host has before it failed: that stands, there is nothing left to report again.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task A_handler_that_applies_or_removes_its_own_file_and_then_fails_is_not_asked_again(bool remove)
+    {
+        await using var host = await HostAsync(Session(F("a.css", "a")));
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("a.css"));
+        _onSaved = async f =>
+        {
+            if (remove) await host.Editor.RemoveFileAsync(f.Path);
+            else await host.Editor.ApplyFileAsync(F(f.Path, "server"));
+            throw new InvalidOperationException("after it told what the host has");
+        };
+        host.Type("a.css", "typed");
+        await host.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(_events, Is.EqualTo(new[] { "saved a.css=typed" }));
+        Assert.That(host.Snackbar.ShownSnackbars.Select(s => s.Severity), Is.EqualTo(new[] { Severity.Error }), "the user hears that the handler failed");
+
+        _onSaved = _ => Task.CompletedTask;
+        await host.RunAsync();
+        await host.RunAsync();
+
+        Assert.That(_events, Has.Count.EqualTo(1));
+        Assert.That(Content(host, "a.css"), Is.EqualTo(remove ? null : "server"));
+    }
+
+    /// <summary>An editor that cannot be read may hold typed text: the host tries again.</summary>
+    [Test, Combinatorial]
+    public async Task Applying_or_removing_changes_nothing_when_the_editors_cannot_be_read([Values] bool remove, [Values("a", null)] string expected)
+    {
+        await using var host = await HostAsync(Session(F("a.css", "a")));
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("a.css"));
+        host.Type("a.css", "typed");
+        var read = host.Js.Answers[PlayzorJs.Editor.GetValues];
+        host.Js.Answers[PlayzorJs.Editor.GetValues] = _ => throw new InvalidOperationException("script");
+
+        Assert.That(remove ? await Remove(host, "a.css", expected) : await Apply(host, F("a.css", "x"), expected), Is.False);
+
+        Assert.That(TextSet(host, PlayzorJs.Editor.ApplyValue), Is.Empty);
+        Assert.That(Field<List<string>>(host, "_openFiles"), Does.Contain("a.css"));
+        host.Js.Answers[PlayzorJs.Editor.GetValues] = read;
+        await host.RunAsync();
+        Assert.That(Content(host, "a.css"), Is.EqualTo("typed"));
+        Assert.That(_events, Is.EqualTo(new[] { "saved a.css=typed" }));
+    }
+
     [Test]
     public async Task Applying_after_a_replacement_changes_the_new_session()
     {
@@ -906,6 +986,132 @@ public class PlayzorEditorHostFilesTests
         Assert.That(((JObject)layout["panels"]!).Properties().Select(p => p.Name), Is.EquivalentTo(new[] { "ed:main", "files", "errors", "console", "preview" }));
         Assert.That(layout["panels"]!["ed:main"]!.ToObject<Dictionary<string, string>>(), Is.EquivalentTo(new Dictionary<string, string> { ["id"] = "ed:main", ["contentComponent"] = "ed:main" }));
         Assert.That(layout["activeGroup"], Is.Null, "the group that had the focus is gone");
+    }
+
+    /// <summary>
+    /// A layout as dockview writes it with a panel popped out and one floating: both groups are outside the grid, and
+    /// the grid keeps a hidden group without views as the place the popped out panel returns to.
+    /// </summary>
+    private static string WithGroupsOutsideTheGrid(string main)
+    {
+        static JObject Outside(string id, string view, string returnsTo = null)
+        {
+            var group = new JObject { ["data"] = JObject.Parse(Leaf(id, 0, view))["data"], ["position"] = new JObject { ["left"] = 10, ["top"] = 10, ["width"] = 300, ["height"] = 200 } };
+            if (returnsTo != null) group["gridReferenceGroup"] = returnsTo;
+            return group;
+        }
+
+        var layout = JObject.Parse(Layout("1", Leaf("1", 570, main, "ed:app.json"), Leaf("2", 250, "files"), Leaf("3", 300, "errors")));
+        ((JArray)layout["grid"]!["root"]!["data"]!).Add(JObject.Parse("{\"type\":\"leaf\",\"data\":{\"views\":[],\"id\":\"4\"},\"size\":580,\"visible\":false}"));
+        foreach (var id in new[] { "preview", "console", "ed:b.css", "ed:c.css" })
+            layout["panels"]![id] = new JObject { ["id"] = id, ["contentComponent"] = id, ["title"] = id };
+        layout["floatingGroups"] = new JArray(Outside("7", "console"), Outside("8", "ed:b.css"));
+        layout["popoutGroups"] = new JArray(Outside("9", "preview", returnsTo: "4"), Outside("10", "ed:c.css", returnsTo: "1"));
+        return layout.ToString(Newtonsoft.Json.Formatting.None);
+    }
+
+    private static IEnumerable<string> Groups(JToken layout) =>
+        (layout as JContainer)?.DescendantsAndSelf().OfType<JObject>().Where(o => o["views"] is JArray).Select(g => $"{(string)g["id"]}:{string.Join(" ", g["views"]!.Select(v => (string)v))}") ?? [];
+
+    [Test]
+    public async Task Groups_outside_the_grid_are_remembered_and_the_place_a_popped_out_panel_returns_to_stays()
+    {
+        var (js, storage) = Browser();
+        await using (var host = await HostAsync(Session(F("app.json", "{}"), F("b.css", "b"), F("c.css", "c")), Remembering(), js, Breakpoint.Lg))
+        {
+            await DockAsync(host, WithGroupsOutsideTheGrid("ed:" + Main));
+            await host.InvokeAsync(() => host.Editor.OpenFileAsync("app.json"));
+        }
+
+        var stored = JObject.Parse(storage[Key]);
+        Assert.That(Groups(stored["grid"]), Is.EqualTo(new[] { "1:ed:main", "2:files", "3:errors", "4:" }), "the group without views was not emptied here: it stays");
+        Assert.That(Groups(stored["floatingGroups"]), Is.EqualTo(new[] { "7:console" }), "the one that held the tab of a file only is gone");
+        Assert.That(Groups(stored["popoutGroups"]), Is.EqualTo(new[] { "9:preview" }));
+        Assert.That((string)stored["popoutGroups"]![0]!["gridReferenceGroup"], Is.EqualTo("4"));
+
+        await using var next = await HostAsync(Session(), Remembering(), js, Breakpoint.Lg);
+        var start = JObject.Parse(await StartLayoutAsync(next));
+        Assert.That(Groups(start["grid"]), Is.EqualTo(new[] { $"1:ed:{Main}", "2:files", "3:errors", "4:" }));
+        Assert.That(Groups(start["floatingGroups"]).Concat(Groups(start["popoutGroups"])), Is.EqualTo(new[] { "7:console", "9:preview" }));
+    }
+
+    [Test]
+    public async Task The_main_tab_is_remembered_in_a_group_outside_the_grid_too()
+    {
+        var floating = JObject.Parse(Layout("2", [.. Fixed]));
+        floating["panels"]!["ed:" + Main] = new JObject { ["id"] = "ed:" + Main, ["contentComponent"] = "ed:" + Main, ["title"] = Main };
+        floating["floatingGroups"] = new JArray(new JObject { ["data"] = JObject.Parse(Leaf("7", 0, "ed:" + Main))["data"], ["position"] = new JObject() });
+        var (js, storage) = Browser();
+        await using var host = await HostAsync(Session(F("app.json", "{}")), Remembering(), js, Breakpoint.Lg);
+        await DockAsync(host, floating.ToString(Newtonsoft.Json.Formatting.None));
+
+        await host.InvokeAsync(() => host.Editor.OpenFileAsync("app.json"));
+
+        Assert.That(Groups(JObject.Parse(storage[Key])["floatingGroups"]), Is.EqualTo(new[] { "7:ed:main" }));
+    }
+
+    private static int Size(string layout) => (int)JObject.Parse(layout)["grid"]!["root"]!["data"]![0]!["size"];
+
+    /// <summary>A session stored by <c>PersistState</c>, with a layout of its own (555) or none.</summary>
+    private static (ScriptRecorder Js, Dictionary<string, string> Storage) BrowserWithSession(bool ownLayout, bool remembered)
+    {
+        var keys = new PlayzorStorageKeys("apps");
+        var (js, storage) = Browser(remembered ? Remembered : null);
+        storage[keys.Code] = JsonSerializer.Serialize(new[] { F(Main, "<h1>stored</h1>") }.ToDictionary(f => f.Path));
+        if (ownLayout) storage[keys.Layout] = Layout("1", [Leaf("1", 555, "ed:" + Main), .. Fixed]);
+        return (js, storage);
+    }
+
+    private static Dictionary<string, object> Restoring(bool offered, bool remembering = true) => Remembering(new()
+    {
+        [nameof(PlayzorEditor.RememberLayout)] = remembering,
+        [nameof(PlayzorEditor.PersistState)] = true,
+        [nameof(PlayzorEditor.AutoRestoreState)] = !offered,
+    });
+
+    /// <summary>First is <c>InitialLayoutJson</c> (111), remembered 777, the session's own 555.</summary>
+    [TestCase(true, true, 555)]
+    [TestCase(true, false, 555)]
+    [TestCase(false, true, 777)]
+    [TestCase(false, false, 111)]
+    public async Task A_restored_session_starts_with_its_own_layout_then_the_remembered_one_then_the_first(bool ownLayout, bool remembered, int expected)
+    {
+        var (js, _) = BrowserWithSession(ownLayout, remembered);
+        await using var host = await HostAsync(null, Restoring(offered: false), js, Breakpoint.Lg);
+
+        Assert.That(Content(host, Main), Is.EqualTo("<h1>stored</h1>"));
+        Assert.That(Size(await StartLayoutAsync(host)), Is.EqualTo(expected));
+    }
+
+    [TestCase(true, true, 555)]
+    [TestCase(true, false, 555)]
+    [TestCase(false, true, null)]
+    [TestCase(false, false, null)]
+    public async Task A_session_taken_from_the_offer_brings_its_own_layout_and_otherwise_the_dock_stays(bool ownLayout, bool remembered, int? applied)
+    {
+        var (js, _) = BrowserWithSession(ownLayout, remembered);
+        await using var host = await HostAsync(null, Restoring(offered: true), js, Breakpoint.Lg);
+        Assert.That(Size(await StartLayoutAsync(host)), Is.EqualTo(remembered ? 777 : 111), "until the offer is taken: as without a stored session");
+
+        var dock = await DockAsync(host);
+        await host.InvokeAsync(host.Editor.RestoreStoredSessionAsync);
+
+        Assert.That(Content(host, Main), Is.EqualTo("<h1>stored</h1>"));
+        Assert.That(dock.Calls.Where(c => c.Name == "fromJSON").Select(c => (int?)Size((string)c.Args[0])), Is.EqualTo(applied == null ? [] : new[] { applied }),
+            "without a layout of its own the dock keeps the remembered or the first one it started with, and what the user did to it since");
+    }
+
+    [Test]
+    public async Task Without_remembering_the_first_layout_comes_before_that_of_a_restored_session_as_ever([Values] bool offered)
+    {
+        var (js, _) = BrowserWithSession(ownLayout: true, remembered: true);
+        await using var host = await HostAsync(null, Restoring(offered, remembering: false), js, Breakpoint.Lg);
+        Assert.That(await StartLayoutAsync(host), Is.EqualTo(First));
+        if (!offered) return;
+
+        var dock = await DockAsync(host);
+        await host.InvokeAsync(host.Editor.RestoreStoredSessionAsync);
+        Assert.That(dock.Calls.Where(c => c.Name == "fromJSON").Select(c => (string)c.Args[0]), Is.EqualTo(new[] { First }));
     }
 
     [Test]

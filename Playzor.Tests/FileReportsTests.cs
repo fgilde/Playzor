@@ -211,6 +211,28 @@ public class FileReportsTests
     }
 
     [Test]
+    public async Task A_handler_that_says_what_the_host_has_and_then_fails_is_not_asked_again([Values] bool gone)
+    {
+        _answer = async what =>
+        {
+            if (what != "a=a1") return;
+            await _reports.ApplyAsync(() =>
+            {
+                if (gone) _reports.Gone("a");
+                else _reports.Stored(F("a", "of the host"));
+                return true;
+            });
+            throw new InvalidOperationException();
+        };
+        await ReportAsync(F("a", "a1"), F("b", "b0"));
+        Assert.That(_failed, Is.EqualTo(new[] { "a" }), "the failure itself is told");
+
+        _answer = _ => Task.CompletedTask;
+        await ReportAsync(gone ? [F("b", "b0")] : [F("a", "of the host"), F("b", "b0")]);
+        Assert.That(_events, Is.EqualTo(new[] { "a=a1" }));
+    }
+
+    [Test]
     public async Task A_failing_handler_that_saves_itself_is_not_asked_forever()
     {
         _answer = async _ => { await Task.Yield(); await ReportAsync(_files); throw new InvalidOperationException(); };
