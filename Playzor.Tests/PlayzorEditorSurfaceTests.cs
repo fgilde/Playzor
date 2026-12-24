@@ -25,5 +25,12 @@ public class PlayzorEditorSurfaceTests
         Assert.That(Parameter("CompileHandler")?.PropertyType, Is.EqualTo(typeof(Func<IReadOnlyList<CodeFile>, CancellationToken, Task<CompileResult>>)));
 
     [Test]
+    public void File_events_are_parameters()
+    {
+        Assert.That(Parameter("OnFileSaved")?.PropertyType, Is.EqualTo(typeof(EventCallback<CodeFile>)));
+        Assert.That(Parameter("OnFileDeleted")?.PropertyType, Is.EqualTo(typeof(EventCallback<string>)));
+    }
+
+    [Test]
     public void The_compiler_is_not_injected() => Assert.That(Injected, Has.None.EqualTo(typeof(CompilationService)));
 }

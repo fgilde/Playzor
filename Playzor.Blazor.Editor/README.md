@@ -53,6 +53,8 @@ Two more things are needed, and the editor tells you when one is missing:
 |---|---|---|
 | `Files` | – | Files to edit. A new collection replaces the whole session |
 | `FilesChanged` | – | Raised after edits, with the editor content pulled in |
+| `OnFileSaved` | – | Raised with every file that is new or changed when the editor saves its state (run, add, rename, open, close, upload). Files you set count as saved. A handler that throws gets the file again with the next save |
+| `OnFileDeleted` | – | Raised with the path of a file that was deleted or renamed |
 | `DefaultSnippet` | MudEx sample | Content of the main file for a fresh session |
 | `DefaultPackages` | MudBlazor + MudEx | Packages a fresh session starts with |
 | `PersistState` | `true` | Keeps files, tabs and layout in local storage |

@@ -19,6 +19,8 @@ public class CodeFilesHelperTests
     [TestCase("docker-compose.yml", "docker-compose.yml")]
     [TestCase("Dockerfile", "Dockerfile")]
     [TestCase("api/Dockerfile", "api/Dockerfile")]
+    [TestCase("api/dockerfile", "api/dockerfile")]
+    [TestCase("DOCKERFILE", "DOCKERFILE")]
     [TestCase("my-assets/data.json", "my-assets/data.json")]
     [TestCase("Folder/File.txt", "Folder/File.txt")]
     public void NormalizeCodeFilePath_ValidPaths(string input, string expected)
@@ -69,6 +71,8 @@ public class CodeFilesHelperTests
     [TestCase("a.yml", "yaml")]
     [TestCase("a.yaml", "yaml")]
     [TestCase("api/Dockerfile", "dockerfile")]
+    [TestCase("dockerfile", "dockerfile")]
+    [TestCase("DOCKERFILE", "dockerfile")]
     [TestCase("notes.txt", "plaintext")]
     [TestCase("logo.png", "plaintext")]
     public void GetEditorLanguage_FollowsThePath(string path, string expected) =>
@@ -103,6 +107,8 @@ public class CodeFilesHelperTests
     [TestCase("Dockerfile", true)]
     [TestCase("api/Dockerfile", true)]
     [TestCase(@"api\Dockerfile", true)]
+    [TestCase("dockerfile", true)]
+    [TestCase("api/DOCKERFILE", true)]
     [TestCase("app.json", true)]
     [TestCase("a.YAML", true)]
     [TestCase("Home.razor", true)]

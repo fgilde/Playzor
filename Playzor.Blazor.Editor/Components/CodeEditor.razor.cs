@@ -60,7 +60,7 @@ public partial class CodeEditor : IDisposable
     {
         // other files must leave the editor as they came in
         var isRazor = GetLanguage() == "razor";
-        if (isRazor && Code != null) Code = Regex.Replace(Code, @"@code\s*\r?\n\s*{", "@code {");
+        if (isRazor && Code != null) Code = JoinCodeBlockBrace(Code);
 
         if (firstRender)
         {
@@ -93,8 +93,16 @@ public partial class CodeEditor : IDisposable
 
     private string GetLanguage()
     {
-        return Language ?? (CodeFileType == CodeFileType.CSharp ? "csharp" : "razor");
+        return Language ?? CodeFileType switch
+        {
+            CodeFileType.CSharp => "csharp",
+            CodeFileType.Text => "plaintext",
+            _ => "razor"
+        };
     }
+
+    /// <summary>Puts the brace of a code block on the line of its "@code", as the editor shows razor files.</summary>
+    internal static string JoinCodeBlockBrace(string code) => Regex.Replace(code, @"@code\s*\r?\n\s*{", "@code {");
 
     public async Task SelectLineAsync(int? line)
     {

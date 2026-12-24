@@ -5,22 +5,14 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Rendering;
-using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.CodeAnalysis;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.JSInterop;
+using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NUnit.Framework;
-using Playzor.Blazor.Editor;
 using Playzor.Blazor.Editor.Components;
 using Playzor.Blazor.Editor.Core;
 using Playzor.Compiler;
 using Playzor.Core;
-
-#pragma warning disable BL0006 // a renderer of our own is the only way to run the component without its markup
 
 namespace Playzor.Tests;
 
@@ -145,6 +137,57 @@ public class PlayzorEditorCompileTests
     }
 
     [Test]
+    public async Task Disposing_the_editor_before_the_auto_run_starts_calls_no_handler()
+    {
+        var calls = 0;
+        var host = await EditorHost.CreateAsync((_, _) => { calls++; return Task.FromResult(new CompileResult(null, [])); });
+        host.Editor.AutoRun = true;
+        var afterRender = host.InvokeAsync("OnAfterRenderAsync", false); // waits for monaco
+
+        await host.DisposeAsync();
+        await afterRender.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(calls, Is.Zero);
+    }
+
+    [Test]
+    public async Task Disposing_the_editor_while_a_run_saves_calls_no_handler()
+    {
+        var calls = 0;
+        var saving = new TaskCompletionSource();
+        var host = await EditorHost.CreateAsync((_, _) => { calls++; return Task.FromResult(new CompileResult(null, [])); }, parameters: new()
+        {
+            [nameof(PlayzorEditor.FilesChanged)] = EventCallback.Factory.Create<IEnumerable<CodeFile>>(this, () => saving.Task)
+        });
+        var run = host.RunAsync();
+
+        await host.DisposeAsync();
+        saving.SetResult();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(calls, Is.Zero);
+    }
+
+    /// <summary>A preview on another origin cannot announce itself, so asking for it would always report a failure.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Only_a_compile_in_the_browser_checks_whether_the_preview_loaded(bool onHost)
+    {
+        await using var host = await EditorHost.CreateAsync(onHost ? (_, _) => Task.FromResult(new CompileResult([1], [])) : null);
+        host.Editor.PreviewLoadTime = TimeSpan.FromMilliseconds(1);
+
+        await host.RunAsync();
+        Assert.That(host.Js.Calls.Select(c => c.Name), Does.Contain(PlayzorJs.Preview.Navigate));
+
+        if (onHost)
+            await Task.Delay(300);
+        else
+            Assert.That(() => host.PreviewError, Is.Not.Null.After(5000, 20));
+        Assert.That(host.PreviewError == null, Is.EqualTo(onHost));
+        Assert.That(host.Js.Calls.Any(c => c.Name == PlayzorJs.Preview.LoadedSince), Is.EqualTo(!onHost));
+    }
+
+    [Test]
     public async Task Without_a_handler_the_editor_compiles_itself_and_hands_the_assembly_over()
     {
         await using var host = await EditorHost.CreateAsync(null);
@@ -156,97 +199,5 @@ public class PlayzorEditorCompileTests
         Assert.That(names, Does.Contain(PlayzorJs.CodeExecution.UpdateUserComponentsDll));
         Assert.That(names.IndexOf(PlayzorJs.Preview.Navigate), Is.GreaterThan(names.IndexOf(PlayzorJs.CodeExecution.UpdateUserComponentsDll)));
         Assert.That(host.Editor.GetFiles().Single(f => f.Path == Main).Content, Is.EqualTo("<h1>x</h1>"));
-    }
-
-    /// <summary>The editor without its markup: no dock, no monaco.</summary>
-    private sealed class BareEditor : PlayzorEditor
-    {
-        protected override void BuildRenderTree(RenderTreeBuilder builder) { }
-    }
-
-    private sealed class EditorHost : IAsyncDisposable
-    {
-        private readonly ServiceProvider _services;
-        private readonly BareRenderer _renderer;
-
-        private EditorHost(ServiceProvider services)
-        {
-            _services = services;
-            _renderer = new BareRenderer(services);
-        }
-
-        public PlayzorEditor Editor { get; private set; }
-        public ScriptRecorder Js { get; private set; }
-        public ISnackbar Snackbar => _services.GetRequiredService<ISnackbar>();
-        public bool Loading => (bool)typeof(PlayzorEditor).GetProperty("Loading", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Editor)!;
-
-        public static async Task<EditorHost> CreateAsync(Func<IReadOnlyList<CodeFile>, CancellationToken, Task<CompileResult>> handler,
-            Action<CompileToAssemblyResult> onCompiled = null)
-        {
-            var js = new ScriptRecorder();
-            var services = new ServiceCollection()
-                .AddLogging()
-                .AddSingleton<IJSRuntime>(js)
-                .AddSingleton<NavigationManager, FixedNavigation>()
-                // the real compiler, on the assemblies of the disk
-                .AddSingleton(CompilationServiceTests.Service())
-                .AddSingleton(new HttpClient { BaseAddress = new Uri("https://localhost/") })
-                .AddPlayzor(configureMudEx: _ => { });
-            var host = new EditorHost(services.BuildServiceProvider()) { Js = js };
-            host.Editor = await host._renderer.AddAsync(new Dictionary<string, object>
-            {
-                [nameof(PlayzorEditor.Files)] = new[] { new CodeFile { Path = Main, Content = "<h1>x</h1>" }, new CodeFile { Path = "app.json", Content = "{}" } },
-                [nameof(PlayzorEditor.DefaultPackages)] = Array.Empty<INugetPackageReference>(),
-                [nameof(PlayzorEditor.PersistState)] = false,
-                [nameof(PlayzorEditor.CompiledPreviewUrl)] = "https://demo--preview.example.com/",
-                [nameof(PlayzorEditor.CompileHandler)] = handler,
-                [nameof(PlayzorEditor.OnCompiled)] = EventCallback.Factory.Create<CompileToAssemblyResult>(host, onCompiled ?? (_ => { })),
-            });
-            // the markup hands the ids out; markers go to the editors that have one
-            typeof(PlayzorEditor).GetMethod("EditorDomId", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(host.Editor, [Main]);
-            return host;
-        }
-
-        public Task RunAsync() => _renderer.Dispatcher.InvokeAsync(Editor.TriggerCompileAsync);
-
-        public async ValueTask DisposeAsync()
-        {
-            await _renderer.DisposeAsync();
-            await _services.DisposeAsync();
-        }
-    }
-
-    private sealed class BareRenderer(IServiceProvider services) : Renderer(services, NullLoggerFactory.Instance)
-    {
-        public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
-
-        public Task<PlayzorEditor> AddAsync(Dictionary<string, object> parameters) => Dispatcher.InvokeAsync(async () =>
-        {
-            var editor = (PlayzorEditor)InstantiateComponent(typeof(BareEditor));
-            await RenderRootComponentAsync(AssignRootComponentId(editor), ParameterView.FromDictionary(parameters));
-            return editor;
-        });
-
-        protected override void HandleException(Exception exception) => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(exception);
-        protected override Task UpdateDisplayAsync(in RenderBatch renderBatch) => Task.CompletedTask;
-    }
-
-    private sealed class FixedNavigation : NavigationManager
-    {
-        public FixedNavigation() => Initialize("https://localhost/", "https://localhost/");
-    }
-
-    private sealed class ScriptRecorder : IJSInProcessRuntime
-    {
-        public List<(string Name, object[] Args)> Calls { get; } = [];
-
-        public TResult Invoke<TResult>(string identifier, params object[] args)
-        {
-            Calls.Add((identifier, args));
-            return default;
-        }
-
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args) => new(Invoke<TValue>(identifier, args));
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object[] args) => InvokeAsync<TValue>(identifier, args);
     }
 }

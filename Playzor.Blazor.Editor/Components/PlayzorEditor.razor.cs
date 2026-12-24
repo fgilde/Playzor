@@ -36,6 +36,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 {
     private const string MainComponentCodePrefix = "@page \"/__main\"\n";
     private const int MaxPackagesInStatusBar = 4;
+    private const int MaxSkippedFilesInMessage = 10;
 
     [Inject] private IJSInProcessRuntime JsRuntime { get; set; }
     [Inject] private ILocalStorageService Storage { get; set; }
@@ -68,6 +69,26 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     [Parameter]
     public EventCallback<IEnumerable<CodeFile>> FilesChanged { get; set; }
+
+    /// <summary>
+    /// Raised once per file whose content is new or changed since it was last reported, whenever the editor saves its
+    /// state: on run (before the compile), when a file is added, renamed, opened or its tab closed, after an upload.
+    /// What <see cref="Files"/> or <see cref="SetFilesAsync"/> handed in counts as reported. When the handler throws,
+    /// the user is told and the file is reported again with the next save.
+    /// <para>
+    /// Let a request that timed out throw something else than an <see cref="OperationCanceledException"/>: Blazor
+    /// takes that for a handler that ended well.
+    /// </para>
+    /// </summary>
+    [Parameter]
+    public EventCallback<CodeFile> OnFileSaved { get; set; }
+
+    /// <summary>
+    /// Raised with the path of a file that is gone: deleted, or renamed (the new name follows through
+    /// <see cref="OnFileSaved"/>). A handler that throws is asked again with the next save.
+    /// </summary>
+    [Parameter]
+    public EventCallback<string> OnFileDeleted { get; set; }
 
     /// <summary>Content of the main file for a fresh session.</summary>
     [Parameter]
@@ -263,16 +284,42 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         return CodeFiles.Values.ToList();
     }
 
-    /// <summary>Replaces the whole session with the given files.</summary>
-    public async Task SetFilesAsync(IEnumerable<CodeFile> files)
+    /// <summary>
+    /// Replaces the whole session with the given files. They count as stored: <see cref="OnFileSaved"/> and
+    /// <see cref="OnFileDeleted"/> report only what changes from here on.
+    /// </summary>
+    public Task SetFilesAsync(IEnumerable<CodeFile> files) => ReplaceSessionAsync(files, fromHost: true);
+
+    /// <summary>
+    /// Replaces the whole session. Files that do not come from the host, or that the editor adds, are reported
+    /// with the next save; nothing is reported while the session is being replaced.
+    /// </summary>
+    private async Task ReplaceSessionAsync(IEnumerable<CodeFile> files, bool fromHost = false)
     {
-        await ResetOpenEditorsAsync();
-        CodeFiles = files?.ToDictionary(f => f.Path, f => f) ?? new Dictionary<string, CodeFile>();
-        EnsureMainComponent();
-        _activeCodeFile = GetFile(CoreConstants.MainComponentFilePath) ?? CodeFiles.Values.FirstOrDefault();
-        CodeFileNames = GetCodeFileNames();
-        _installedPackages = await GetInstalledAsync();
-        StateHasChanged();
+        _replacingSession++;
+        try
+        {
+            await ResetOpenEditorsAsync();
+            CodeFiles = files?.ToDictionary(f => f.Path, f => f) ?? new Dictionary<string, CodeFile>();
+            if (fromHost)
+            {
+                // a new one, so that reports still under way for the files before stop
+                _fileChanges = new FileChangeTracker();
+                _fileChanges.Reset(CodeFiles.Values);
+            }
+
+            EnsureMainComponent();
+            _activeCodeFile = GetFile(CoreConstants.MainComponentFilePath) ?? CodeFiles.Values.FirstOrDefault();
+            CodeFileNames = GetCodeFileNames();
+            // the editors must show the new files before anything collects their content again
+            StateHasChanged();
+            _installedPackages = await GetInstalledAsync();
+            StateHasChanged();
+        }
+        finally
+        {
+            _replacingSession--;
+        }
     }
 
     /// <summary>Compiles the current files and reloads the preview. Bound to the run button and ctrl+s.</summary>
@@ -306,8 +353,15 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private IPlayzorSnippetStore _resolvedStore;
     private IReadOnlyList<string> _storeSamples = Array.Empty<string>();
     private string _previewError;
+
+    /// <summary>How long the preview has to announce itself.</summary>
+    internal TimeSpan PreviewLoadTime { get; set; } = TimeSpan.FromSeconds(4);
+
     private CompilationService _compilationService;
     private readonly HostCompile _hostCompile = new();
+    private FileChangeTracker _fileChanges = new();
+    private int _replacingSession;
+    private bool _disposed;
 
     // additionally opened files (never the main file). Entries are append-only; closed files
     // become null tombstones so positional blazor diffing never re-maps a dockview-adopted node
@@ -464,6 +518,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <inheritdoc />
     public override async ValueTask DisposeAsync()
     {
+        _disposed = true;
         _hostCompile.Cancel();
         _dotNetRef?.Dispose();
         try
@@ -495,6 +550,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (Files != null)
         {
             CodeFiles = Files.ToDictionary(f => f.Path, f => f);
+            _fileChanges.Reset(CodeFiles.Values);
             return false;
         }
 
@@ -543,13 +599,21 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (session == null) return;
         _storedSession = null;
 
-        await SetFilesAsync(session.Files.Values);
-        foreach (var path in session.OpenFiles)
-            await OpenFileAsync(path);
+        _replacingSession++;
+        try
+        {
+            await ReplaceSessionAsync(session.Files.Values);
+            foreach (var path in session.OpenFiles)
+                await OpenFileAsync(path);
 
-        // after the panels exist, otherwise the layout would describe panels that are not there yet
-        if (_dock != null && !string.IsNullOrWhiteSpace(session.Layout))
-            await _dock.RestoreLayoutAsync(session.Layout);
+            // after the panels exist, otherwise the layout would describe panels that are not there yet
+            if (_dock != null && !string.IsNullOrWhiteSpace(session.Layout))
+                await _dock.RestoreLayoutAsync(session.Layout);
+        }
+        finally
+        {
+            _replacingSession--;
+        }
 
         StateHasChanged();
     }
@@ -563,6 +627,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async ValueTask SaveStateAsync(bool notifyHost = true)
     {
+        // first: a full local storage must not cost the host its files
+        await ReportFileChangesAsync();
+
         if (PersistState)
         {
             await Storage.SetItemAsync(_keys.Code, CodeFiles);
@@ -571,6 +638,37 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         if (notifyHost && FilesChanged.HasDelegate)
             await FilesChanged.InvokeAsync(CodeFiles.Values.ToList());
+    }
+
+    /// <summary>
+    /// Tells the host about every file it has not got yet. The changes are taken before the first await, so
+    /// overlapping saves report nothing twice.
+    /// </summary>
+    private async Task ReportFileChangesAsync()
+    {
+        if (!_ready || _replacingSession > 0 || !(OnFileSaved.HasDelegate || OnFileDeleted.HasDelegate)) return;
+
+        var tracker = _fileChanges;
+        var (saved, deleted) = tracker.Take(CodeFiles.Values);
+        foreach (var path in deleted)
+            await ReportAsync(path, () => OnFileDeleted.InvokeAsync(path));
+        foreach (var file in saved)
+            await ReportAsync(file.Path, () => OnFileSaved.InvokeAsync(file));
+
+        async Task ReportAsync(string path, Func<Task> report)
+        {
+            if (tracker != _fileChanges) return; // the host replaced the session these files belong to
+            try
+            {
+                await report();
+            }
+            catch (Exception e)
+            {
+                tracker.Failed(path);
+                Snackbar.Add(L["Could not save {0}.", path], Severity.Error);
+                Console.WriteLine(e.Message);
+            }
+        }
     }
 
     private void EnsureMainComponent()
@@ -624,6 +722,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     private async Task CompileAsync()
     {
+        if (_disposed) return;
+
         CollectAllEditorContent();
         await EnsureInstalledPackagesAsync();
         await SaveStateAsync();
@@ -631,6 +731,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         LoaderText = L["Processing"];
 
         await Task.Delay(10); // ensure rendering has time to be called
+        if (_disposed) return;
 
         if (CompileHandler != null)
             await CompileOnHostAsync();
@@ -678,20 +779,17 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private async Task CompileInBrowserAsync()
     {
         CompileToAssemblyResult compilationResult = null;
-        CodeFile mainComponent = null;
-        string originalMainComponentContent = null;
         try
         {
-            // add the route prefix the preview page needs and revert it right after compilation
-            if (CodeFiles.TryGetValue(CoreConstants.MainComponentFilePath, out mainComponent))
+            // the preview page needs a route on the main file. On a copy: a save during the compile must not see it
+            var files = CodeFiles.Values.Select(f => f.Path != CoreConstants.MainComponentFilePath ? f : new CodeFile
             {
-                originalMainComponentContent = mainComponent.Content;
-                mainComponent.Content = MainComponentCodePrefix +
-                                        originalMainComponentContent.Replace(MainComponentCodePrefix, "");
-            }
+                Path = f.Path,
+                Content = MainComponentCodePrefix + f.Content.Replace(MainComponentCodePrefix, "")
+            }).ToList();
 
             compilationResult = await (_compilationService ??= Services.GetRequiredService<CompilationService>()).CompileToAssemblyAsync(
-                CodeFiles.Values,
+                files,
                 _installedPackages,
                 UpdateLoaderTextAsync);
 
@@ -703,9 +801,6 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         }
         finally
         {
-            if (mainComponent != null)
-                mainComponent.Content = originalMainComponentContent;
-
             Loading = false;
             StateHasChanged();
         }
@@ -797,7 +892,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private async Task VerifyPreviewAsync()
     {
         var startedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        await Task.Delay(4000);
+        await Task.Delay(PreviewLoadTime);
 
         bool loaded;
         try
@@ -889,6 +984,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         StateHasChanged();
         await Task.Delay(60);
         await OpenFileAsync(rename.NewPath);
+        await SaveStateAsync();
     }
 
     private async Task HandleDeleteFileAsync(string path)
@@ -1014,7 +1110,30 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         if (res.DialogResult.Canceled) return;
 
-        await SetFilesAsync(res.Component.UploadRequests.Where(f => CodeFilesHelper.IsUploadable(f.FileName)).Select(f => new CodeFile
+        await TakeUploadAsync(res.Component.UploadRequests);
+    }
+
+    /// <summary>
+    /// Replaces the session with the uploaded files the editor can hold and names the others. With none left the
+    /// session stays.
+    /// </summary>
+    internal async Task TakeUploadAsync(IEnumerable<UploadableFile> uploads)
+    {
+        // a zip also lists its folders
+        var files = uploads.Where(f => f.FileName?.EndsWith('/') != true).ToLookup(f => CodeFilesHelper.IsUploadable(f.FileName));
+
+        var skipped = files[false].Select(f => f.FileName).ToList();
+        if (skipped.Count > 0)
+        {
+            var names = string.Join(", ", skipped.Take(MaxSkippedFilesInMessage));
+            if (skipped.Count > MaxSkippedFilesInMessage)
+                names += $", … (+{skipped.Count - MaxSkippedFilesInMessage})";
+            Snackbar.Add(L["Not uploaded, because the editor does not support them: {0}", names], Severity.Warning);
+        }
+
+        if (!files[true].Any()) return;
+
+        await ReplaceSessionAsync(files[true].Select(f => new CodeFile
         {
             Path = f.FileName.Replace('\\', '/'),
             Content = Encoding.UTF8.GetString(f.Data)
@@ -1065,7 +1184,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         {
             try
             {
-                await SetFilesAsync(await Store.LoadSampleAsync(name));
+                await ReplaceSessionAsync(await Store.LoadSampleAsync(name));
                 await CompileAsync();
             }
             catch (Exception e)

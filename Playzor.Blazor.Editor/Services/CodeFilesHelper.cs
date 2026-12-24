@@ -35,14 +35,14 @@
             var name = (fileName ?? string.Empty).Replace('\\', '/').Split('/')[^1];
             var extension = Path.GetExtension(name).TrimStart('.');
             return extension.Length == 0
-                ? name == CodeFile.DockerfileName
+                ? name.Equals(CodeFile.DockerfileName, StringComparison.OrdinalIgnoreCase)
                 : UploadExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
         }
 
         /// <summary>Monaco language id for a path.</summary>
         public static string GetEditorLanguage(string path)
         {
-            if (Path.GetFileName(path) == CodeFile.DockerfileName)
+            if (string.Equals(Path.GetFileName(path), CodeFile.DockerfileName, StringComparison.OrdinalIgnoreCase))
                 return "dockerfile";
 
             return Path.GetExtension(path)?.ToLowerInvariant() switch

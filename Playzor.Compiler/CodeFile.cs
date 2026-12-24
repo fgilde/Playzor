@@ -16,7 +16,7 @@ namespace Playzor.Core
         public const string CsharpFileExtension = ".cs";
         /// <summary>Extension of the file that lists the packages; it is not compiled.</summary>
         public const string RefFileExtension = ".ref";
-        /// <summary>Name of the one text file without an extension.</summary>
+        /// <summary>Name of the one text file without an extension, compared without case.</summary>
         public const string DockerfileName = "Dockerfile";
 
         /// <summary>Extensions of the text files that are edited but not compiled, compared without case.</summary>
@@ -46,7 +46,7 @@ namespace Playzor.Core
                         RazorFileExtension => CodeFileType.Razor,
                         CsharpFileExtension => CodeFileType.CSharp,
                         _ when TextFileExtensions.Contains(extension)
-                               || System.IO.Path.GetFileName(this.Path) == DockerfileName => CodeFileType.Text,
+                               || string.Equals(System.IO.Path.GetFileName(this.Path), DockerfileName, StringComparison.OrdinalIgnoreCase) => CodeFileType.Text,
                         _ => CodeFileType.Hidden
                     };
                 }
