@@ -37,8 +37,9 @@ namespaces it does hold; otherwise every component fails.
 | `CompilationDiagnosticLevel` | `Level` of a diagnostic. `Severity` is the same value as roslyn's type, and reading it needs roslyn |
 | `CompilationDiagnosticJsonConverter` | System.Text.Json form of a diagnostic, applied by an attribute |
 
-`CodeFile`, `CodeFileType`, `CompilationDiagnostic`, `CompilationDiagnosticKind` and `CompilationDiagnosticLevel` are in
-the namespace `Playzor.Core`, where the first four were before this package existed; the rest is in `Playzor.Compiler`.
+`CodeFile`, `CodeFileType`, `CompilationDiagnostic`, `CompilationDiagnosticKind`, `CompilationDiagnosticLevel` and
+`CompilationDiagnosticJsonConverter` are in the namespace `Playzor.Core`, where the first four were before this package
+existed; the rest is in `Playzor.Compiler`.
 
 In json the enums of a diagnostic are written as the serializer options of the caller want them (numbers unless there is,
 say, a `JsonStringEnumConverter`). A source generated context that does not declare the enums writes numbers. A number
@@ -60,5 +61,5 @@ and a name are both read.
   blocks, components or `@if`) can overflow the stack inside razor or roslyn, which ends the process; no `catch` and no
   cancellation token helps. Where razor or roslyn notice it in time you get the error `PLZ0001` instead, which names no
   file.
-* `CompileAsync` throws an `ArgumentException` for a request no compile can work with: two files with one path, a quote
-  or a control character in a path, a C# keyword in the root namespace.
+* `CompileAsync` throws an `ArgumentException` for a request no compile can work with: two files with one path, a double
+  quote, a control character or a line break in a path, a C# keyword in the root namespace.

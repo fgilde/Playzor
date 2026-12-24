@@ -37,7 +37,8 @@ Panels can be dragged into their own browser window. Blazor delivers dom events 
 of the page it started in, so a panel over there would be dead without that last script: it records
 the listeners and replays them into the popout window.
 
-Two more things are needed, and the editor tells you when one is missing:
+Two more things are needed, and the editor tells you when one is missing (not about the preview page with a
+[`CompileHandler`](#compiling-on-the-host)):
 
 * **A package proxy.** nuget.org answers without CORS headers, so a `.nupkg` cannot be fetched from
   the browser. Add [Playzor.Server](https://www.nuget.org/packages/Playzor.Server) and
@@ -102,10 +103,11 @@ and a new file is added without a tab. `RemoveFileAsync(path, expected)` takes a
 `OnFileDeleted`; the tab of `MainFile` stays, empty. Local storage follows with the next save.
 
 Pass as `expected` the text you think the editor holds, so that text typed meanwhile is kept. Without it the change
-applies whatever was typed. Both answer `false`, and change nothing, when
+applies whatever was typed. For `RemoveFileAsync` a file that is not there is gone already, and `expected` is not compared.
+Both answer `false`, and change nothing, when
 
 * the editor holds another text than `expected` (compared by `CodeFilesHelper.IsSameText`, which ignores a byte order
-  mark, line ends and the line break between `@code` and its brace),
+  mark, line ends and, in a razor file, the line break between `@code` and its brace),
 * the session was or is being replaced (`SetFilesAsync`, an upload, a sample),
 * the editors cannot be read right now, or the editor is disposed.
 

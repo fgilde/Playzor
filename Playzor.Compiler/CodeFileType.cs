@@ -12,7 +12,7 @@ namespace Playzor.Core
         /// <summary>Any other file; it is not compiled.</summary>
         Hidden = 2,
 
-        /// <summary>A text file the compiler ignores: json, css, js, md, txt, yml, yaml, Dockerfile.</summary>
+        /// <summary>A text file the compiler ignores: json, css, js, md, txt, yml, yaml, html, svg, xml, Dockerfile.</summary>
         Text = 3,
     }
 }
