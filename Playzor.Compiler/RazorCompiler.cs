@@ -55,6 +55,8 @@ public sealed class RazorCompiler
         var items = components.Select(f => CreateItem(f, request)).ToList();
         var defaultImports = BuildDefaultImports(request, fileSystem, items, ct);
 
+        var sources = new SourceMap(files, request.AddUiProviders);
+
         var baseCompilation = CSharpCompilation.Create(
             request.AssemblyName,
             files.Where(f => f.File.Type == CodeFileType.CSharp).Select(f => Parse(f.File.Content ?? string.Empty, f.Path, ct)),
@@ -63,12 +65,12 @@ public sealed class RazorCompiler
 
         // First pass: only the declarations and no references, so the components can find each other. This mirrors what the build does.
         var declarationEngine = CreateEngine(request, fileSystem, defaultImports, []);
-        var (declarations, diagnostics) = Generate(baseCompilation, items, declarationEngine.ProcessDeclarationOnly, ct);
+        var (declarations, diagnostics) = Generate(baseCompilation, items, declarationEngine.ProcessDeclarationOnly, sources, ct);
         if (HasErrors(diagnostics))
             return (new CompileResult(null, diagnostics), null);
 
         var engine = CreateEngine(request, fileSystem, defaultImports, [.. references, declarations.ToMetadataReference()]);
-        (var compilation, diagnostics) = Generate(baseCompilation, items, engine.Process, ct);
+        (var compilation, diagnostics) = Generate(baseCompilation, items, engine.Process, sources, ct);
         if (HasErrors(diagnostics))
             return (new CompileResult(null, diagnostics), compilation);
 
@@ -76,7 +78,7 @@ public sealed class RazorCompiler
         var emitted = compilation.Emit(stream, cancellationToken: ct);
         return emitted.Success
             ? (new CompileResult(stream.ToArray(), diagnostics), compilation)
-            : (new CompileResult(null, Merge(diagnostics, MapErrors(emitted.Diagnostics))), compilation);
+            : (new CompileResult(null, Merge(diagnostics, emitted.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(sources.Map))), compilation);
     }
 
     /// <summary>Adds the code razor generates for the items; the C# is only checked when razor itself found no error.</summary>
@@ -84,6 +86,7 @@ public sealed class RazorCompiler
         CSharpCompilation compilation,
         IReadOnlyList<RazorProjectItem> items,
         Func<RazorProjectItem, RazorCodeDocument> process,
+        SourceMap sources,
         CancellationToken ct)
     {
         var trees = new List<SyntaxTree>(items.Count);
@@ -92,7 +95,7 @@ public sealed class RazorCompiler
         {
             var document = process(item).GetCSharpDocument();
             trees.Add(Parse(document.GeneratedCode, item.RelativePhysicalPath, ct));
-            razorDiagnostics.AddRange(document.Diagnostics.Select(CompilationDiagnostic.FromRazorDiagnostic));
+            razorDiagnostics.AddRange(document.Diagnostics.Select(d => sources.Map(d, item.RelativePhysicalPath)));
         }
 
         compilation = compilation.AddSyntaxTrees(trees);
@@ -101,7 +104,7 @@ public sealed class RazorCompiler
 
         var csharpDiagnostics = compilation.GetDiagnostics(ct)
             .Where(d => d.Severity > DiagnosticSeverity.Info)
-            .Select(CompilationDiagnostic.FromCSharpDiagnostic);
+            .Select(sources.Map);
         return (compilation, Merge(csharpDiagnostics, razorDiagnostics));
     }
 
@@ -161,9 +164,6 @@ public sealed class RazorCompiler
     private static bool HasErrors(IEnumerable<CompilationDiagnostic> diagnostics) =>
         diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
 
-    private static IEnumerable<CompilationDiagnostic> MapErrors(IEnumerable<Diagnostic> diagnostics) =>
-        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(CompilationDiagnostic.FromCSharpDiagnostic);
-
     private static IReadOnlyList<CompilationDiagnostic> Merge(IEnumerable<CompilationDiagnostic> first, IEnumerable<CompilationDiagnostic> second) =>
         first.Concat(second).Distinct().ToList();
 
@@ -178,6 +178,81 @@ public sealed class RazorCompiler
             if (documentNode.FindPrimaryNamespace() is { Content: { } content } node)
                 node.Content = string.Join('.', content.Split('.')
                     .Select(part => SyntaxFacts.GetKeywordKind(part) == SyntaxKind.None ? part : "_" + part));
+        }
+    }
+
+    /// <summary>Puts a diagnostic on the file and line the caller knows, not on what razor generated from it.</summary>
+    private sealed class SourceMap
+    {
+        private static readonly int UiProviderLines = UiProviders.Count(c => c == '\n');
+
+        private readonly Dictionary<string, SourceFile> _files = [];
+        private readonly bool _addUiProviders;
+
+        public SourceMap(IEnumerable<SourceFile> files, bool addUiProviders)
+        {
+            _addUiProviders = addUiProviders;
+            foreach (var file in files)
+                _files[file.Path] = file;
+        }
+
+        public CompilationDiagnostic Map(Diagnostic diagnostic)
+        {
+            SourceFile? file = null;
+            int? line = null;
+            // the tree of a class has its path, the tree of generated code the path of its component
+            if (diagnostic.Location.SourceTree is { } tree && Find(tree.FilePath) is { } source)
+            {
+                if (source.File.Type == CodeFileType.CSharp)
+                {
+                    (file, line) = (source, diagnostic.Location.GetLineSpan().StartLinePosition.Line + 1);
+                }
+                else
+                {
+                    var mapped = diagnostic.Location.GetMappedLineSpan();
+                    file = mapped.HasMappedPath ? Find(mapped.Path) : null;
+                    if (file is not null)
+                        line = UserLine(file, mapped.StartLinePosition.Line);
+                    else
+                        file = source;
+                }
+            }
+
+            var result = CompilationDiagnostic.FromCSharpDiagnostic(diagnostic);
+            (result.File, result.Line) = (file?.File.Path, line);
+            return result;
+        }
+
+        /// <param name="diagnostic">What razor reported.</param>
+        /// <param name="component">The component razor was processing.</param>
+        public CompilationDiagnostic Map(RazorDiagnostic diagnostic, string component)
+        {
+            // razor repeats the errors of an _Imports.razor for every component, with the position in the imports file
+            var file = Find(diagnostic.Span.FilePath) is { IsImport: true } import ? import : _files[component];
+
+            var result = CompilationDiagnostic.FromRazorDiagnostic(diagnostic);
+            (result.File, result.Line) = (file.File.Path, UserLine(file, diagnostic.Span.LineIndex));
+            return result;
+        }
+
+        private SourceFile? Find(string? path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return null;
+
+            path = path.StartsWith(VirtualRazorItem.WorkingDirectory, StringComparison.Ordinal)
+                ? path[VirtualRazorItem.WorkingDirectory.Length..]
+                : NormalizePath(path);
+            return _files.GetValueOrDefault(path);
+        }
+
+        /// <summary>The 1-based line in the user's file; null without a position or in front of the user's first line.</summary>
+        private int? UserLine(SourceFile file, int lineIndex)
+        {
+            var line = lineIndex + 1;
+            if (_addUiProviders && file.Path == CompilerDefaults.MainComponentFilePath)
+                line -= UiProviderLines;
+            return line > 0 ? line : null;
         }
     }
 

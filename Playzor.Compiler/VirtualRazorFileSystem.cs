@@ -21,7 +21,7 @@ internal sealed class VirtualRazorFileSystem(IEnumerable<RazorProjectItem> impor
 /// <summary>A razor file in memory; <paramref name="path"/> is relative with forward slashes.</summary>
 internal sealed class VirtualRazorItem(string path, string content) : RazorProjectItem
 {
-    private const string WorkingDirectory = "/playzor/";
+    internal const string WorkingDirectory = "/playzor/";
 
     private readonly byte[] _content = Encoding.UTF8.GetBytes(content);
 
