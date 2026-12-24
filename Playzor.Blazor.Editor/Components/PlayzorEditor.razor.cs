@@ -2,6 +2,7 @@
 using Blazored.LocalStorage;
 using Microsoft.AspNetCore.Components;
 using Microsoft.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
 using Microsoft.JSInterop;
 using MudBlazor;
@@ -16,6 +17,7 @@ using Newtonsoft.Json;
 using Nextended.Blazor.Models;
 using Nextended.Core.Extensions;
 using Playzor.Blazor.Editor.Services;
+using Playzor.Compiler;
 using Playzor.Core;
 using Playzor.Core.Api;
 
@@ -39,7 +41,6 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     [Inject] private ILocalStorageService Storage { get; set; }
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
-    [Inject] private CompilationService CompilationService { get; set; }
     [Inject] private NuGetPackageSearcher PackageSearch { get; set; }
     [Inject] private MudExFileService FileService { get; set; }
     [Inject] private PlayzorLocalizer PlayzorLocalizer { get; set; }
@@ -105,6 +106,14 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     [Parameter]
     public string CompiledPreviewUrl { get; set; } = "/__main";
+
+    /// <summary>
+    /// Compiles on the host's side. When set, Run calls it with every file of the session, untouched, instead of
+    /// the in-browser compiler, shows its diagnostics and reloads the preview at <see cref="CompiledPreviewUrl"/>
+    /// when the result succeeded. A newer run cancels the one before, and so does disposing the editor.
+    /// </summary>
+    [Parameter]
+    public Func<IReadOnlyList<CodeFile>, CancellationToken, Task<CompileResult>> CompileHandler { get; set; }
 
     /// <summary>
     /// Host page for popped out panels. Ships with the package; dockview clones the stylesheets of
@@ -297,6 +306,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private IPlayzorSnippetStore _resolvedStore;
     private IReadOnlyList<string> _storeSamples = Array.Empty<string>();
     private string _previewError;
+    private CompilationService _compilationService;
+    private readonly HostCompile _hostCompile = new();
 
     // additionally opened files (never the main file). Entries are append-only; closed files
     // become null tombstones so positional blazor diffing never re-maps a dockview-adopted node
@@ -453,6 +464,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <inheritdoc />
     public override async ValueTask DisposeAsync()
     {
+        _hostCompile.Cancel();
         _dotNetRef?.Dispose();
         try
         {
@@ -620,6 +632,51 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         await Task.Delay(10); // ensure rendering has time to be called
 
+        if (CompileHandler != null)
+            await CompileOnHostAsync();
+        else
+            await CompileInBrowserAsync();
+    }
+
+    /// <summary>Lets <see cref="CompileHandler"/> compile the files as they are; the lines of its diagnostics are the user's.</summary>
+    private async Task CompileOnHostAsync()
+    {
+        // the run this one overtakes may just have taken the overlay away
+        Loading = true;
+        StateHasChanged();
+
+        CompileToAssemblyResult compilationResult = null;
+        var succeeded = false;
+        try
+        {
+            var result = await _hostCompile.RunAsync(CompileHandler, CodeFiles.Values.ToList());
+            if (result == null)
+                return; // overtaken: the newer run owns the state, the overlay included
+
+            Diagnostics = Sorted(result.Diagnostics);
+            succeeded = result.Succeeded;
+            compilationResult = new CompileToAssemblyResult { AssemblyBytes = result.Assembly, Diagnostics = result.Diagnostics };
+        }
+        catch (Exception e)
+        {
+            ReportCompileFailure(e);
+        }
+
+        Loading = false;
+        StateHasChanged();
+        PublishDiagnosticMarkers();
+
+        if (succeeded)
+        {
+            _compiledOnce = true;
+            ReloadPreview();
+        }
+
+        await FinishCompileAsync(compilationResult);
+    }
+
+    private async Task CompileInBrowserAsync()
+    {
         CompileToAssemblyResult compilationResult = null;
         CodeFile mainComponent = null;
         string originalMainComponentContent = null;
@@ -633,17 +690,16 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                                         originalMainComponentContent.Replace(MainComponentCodePrefix, "");
             }
 
-            compilationResult = await CompilationService.CompileToAssemblyAsync(
+            compilationResult = await (_compilationService ??= Services.GetRequiredService<CompilationService>()).CompileToAssemblyAsync(
                 CodeFiles.Values,
                 _installedPackages,
                 UpdateLoaderTextAsync);
 
-            Diagnostics = compilationResult.Diagnostics.OrderByDescending(x => x.Severity).ThenBy(x => x.Code).ToList();
+            Diagnostics = Sorted(compilationResult.Diagnostics);
         }
         catch (Exception e)
         {
-            Console.WriteLine(e.Message);
-            Snackbar.Add(L["Error while compiling the code."], Severity.Error);
+            ReportCompileFailure(e);
         }
         finally
         {
@@ -665,6 +721,21 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             _ = VerifyPreviewAsync();
         }
 
+        await FinishCompileAsync(compilationResult);
+    }
+
+    private static List<CompilationDiagnostic> Sorted(IEnumerable<CompilationDiagnostic> diagnostics)
+        => diagnostics.OrderByDescending(x => x.Severity).ThenBy(x => x.Code).ToList();
+
+    private void ReportCompileFailure(Exception e)
+    {
+        Console.WriteLine(e.Message);
+        Snackbar.Add(L["Error while compiling the code."], Severity.Error);
+    }
+
+    /// <summary>Tells the host about the run, with null when it failed, and shows the errors.</summary>
+    private async Task FinishCompileAsync(CompileToAssemblyResult compilationResult)
+    {
         if (OnCompiled.HasDelegate)
             await OnCompiled.InvokeAsync(compilationResult);
 
@@ -713,10 +784,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         var packageParam = JsonConvert.SerializeObject(_installedPackages, CoreConstants.PackageSerializerSettings);
         var target = _compiledOnce ? CompiledPreviewUrl : PreviewUrl;
-        var separator = target.Contains('?') ? "&" : "?";
         // the preview page reads dark/light from its url, so it follows the editor theme on load
-        var url = $"{target}{separator}packages={packageParam}&{(DarkMode ? "dark" : "light")}=true";
-        JsRuntime.InvokeVoid(PlayzorJs.ReloadIframe, PreviewFrameId, url);
+        var url = PreviewAddress.Compose(target, packageParam, DarkMode, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        JsRuntime.InvokeVoid(PlayzorJs.Preview.Navigate, PreviewFrameId, url);
     }
 
     /// <summary>

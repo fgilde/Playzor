@@ -81,6 +81,9 @@ public static class PlayzorJs
 
         /// <summary>True when the preview page announced itself after the given timestamp.</summary>
         public const string LoadedSince = "Playzor.Preview.loadedSince";
+
+        /// <summary>Loads an address into a preview frame, as it is (also on another origin).</summary>
+        public const string Navigate = "Playzor.Preview.navigate";
     }
 
     /// <summary>Console output collected from the preview iframe.</summary>

@@ -405,6 +405,14 @@ window.Playzor.Preview = window.Playzor.Preview || (function () {
             return _lastPreviewLoad > (sinceMs || 0);
         },
 
+        // loads an address into a preview frame as it is, also one on another origin
+        navigate: function (id, src) {
+            const frame = pzById(id);
+            if (!frame) { return; }
+            frame.src = '';
+            setTimeout(function () { frame.src = src; }, 0);
+        },
+
         // called inside the iframe
         listen: function (dotNetRef) {
             _dotNetRef = dotNetRef;
