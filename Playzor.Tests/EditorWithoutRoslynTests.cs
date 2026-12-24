@@ -420,4 +420,112 @@ public class EditorWithoutRoslynTests
         Assert.That(JsonSerializer.Deserialize<CompilationDiagnostic>("""{"Code":"E1","Severity":3,"Kind":0}""", namesOnly), Is.EqualTo(diagnostic));
         Assert.That(JsonSerializer.Deserialize<List<CompilationDiagnostic>>("[null]"), Is.EqualTo(new CompilationDiagnostic[] { null }));
     }
+
+    private static CompileResult WarningAndError => new([1, 2],
+    [
+        new() { Code = "W1", Level = CompilationDiagnosticLevel.Warning, Description = "w", Line = 4, File = "a.razor", Kind = CompilationDiagnosticKind.Razor },
+        new() { Code = "E1", Level = CompilationDiagnosticLevel.Error },
+    ]);
+
+    private const string WithNumbers = """{"Assembly":"AQI=","Diagnostics":[{"Code":"W1","Severity":2,"Level":2,"Description":"w","Line":4,"File":"a.razor","Kind":1},{"Code":"E1","Severity":3,"Level":3,"Description":null,"Line":null,"File":null,"Kind":0}],"Succeeded":false}""";
+
+    private static void AssertSame(CompileResult read, CompileResult expected)
+    {
+        Assert.That(read.Assembly, Is.EqualTo(expected.Assembly));
+        Assert.That(read.Diagnostics, Is.EqualTo(expected.Diagnostics));
+        Assert.That(read.Succeeded, Is.EqualTo(expected.Succeeded));
+    }
+
+    [Test]
+    public void A_generated_context_that_knows_the_result_only_writes_numbers()
+    {
+        // the generator does not look into a type with a converter, so such a context knows neither enum
+        Assert.That(ResultOnlyContext.Default.Options.TryGetTypeInfo(typeof(CompilationDiagnosticLevel), out _), Is.False);
+
+        var json = JsonSerializer.Serialize(WarningAndError, ResultOnlyContext.Default.CompileResult);
+
+        Assert.That(json, Is.EqualTo(WithNumbers));
+        AssertSame(JsonSerializer.Deserialize(json, ResultOnlyContext.Default.CompileResult), WarningAndError);
+
+        // names, as another end may write them, are read all the same; what is no name of the enum is refused
+        AssertSame(JsonSerializer.Deserialize(json.Replace(":2,", ":\"warning\",").Replace("\"Kind\":1", "\"Kind\":\"Razor\""), ResultOnlyContext.Default.CompileResult), WarningAndError);
+        Assert.That(() => JsonSerializer.Deserialize(json.Replace("\"Level\":2", "\"Level\":\"fatal\""), ResultOnlyContext.Default.CompileResult), Throws.InstanceOf<JsonException>());
+        Assert.That(() => JsonSerializer.Deserialize(json.Replace("\"Level\":2", "\"Level\":null"), ResultOnlyContext.Default.CompileResult), Throws.InstanceOf<JsonException>());
+    }
+
+    [Test]
+    public void A_generated_context_for_the_diagnostic_alone_writes_numbers()
+    {
+        var diagnostic = WarningAndError.Diagnostics[0];
+
+        var json = JsonSerializer.Serialize(diagnostic, DiagnosticOnlyContext.Default.CompilationDiagnostic);
+
+        Assert.That(json, Is.EqualTo("""{"Code":"W1","Severity":2,"Level":2,"Description":"w","Line":4,"File":"a.razor","Kind":1}"""));
+        Assert.That(JsonSerializer.Deserialize(json, DiagnosticOnlyContext.Default.CompilationDiagnostic), Is.EqualTo(diagnostic));
+    }
+
+    [Test]
+    public void A_generated_context_that_knows_the_enums_writes_them_its_way()
+    {
+        var json = JsonSerializer.Serialize(WarningAndError, WithEnumsContext.Default.CompileResult);
+        Assert.That(json, Is.EqualTo(WithNumbers), "numbers, when the context does not ask for names");
+        AssertSame(JsonSerializer.Deserialize(json, WithEnumsContext.Default.CompileResult), WarningAndError);
+
+        var names = JsonSerializer.Serialize(WarningAndError, WithEnumNamesContext.Default.CompileResult);
+        Assert.That(names, Is.EqualTo("""{"assembly":"AQI=","diagnostics":[{"code":"W1","severity":"Warning","level":"Warning","description":"w","line":4,"file":"a.razor","kind":"Razor"},{"code":"E1","severity":"Error","level":"Error","description":null,"line":null,"file":null,"kind":"CSharp"}],"succeeded":false}"""));
+        AssertSame(JsonSerializer.Deserialize(names, WithEnumNamesContext.Default.CompileResult), WarningAndError);
+        AssertSame(JsonSerializer.Deserialize(json, WithEnumNamesContext.Default.CompileResult), WarningAndError);
+    }
+
+    [Test]
+    public void The_converter_called_by_hand_with_options_no_serializer_has_seen()
+    {
+        // a serializer makes its options read-only and gives them a resolver before it calls a converter. Somebody who
+        // calls the converter with new options has neither: such options know no type, so the enums are numbers,
+        // also where the options ask for names. With a resolver, or once a serializer used them, they are names
+        const string numbers = """{"Code":"W1","Severity":2,"Level":2,"Description":"w","Line":4,"File":"a.razor","Kind":1}""";
+        const string names = """{"Code":"W1","Severity":"Warning","Level":"Warning","Description":"w","Line":4,"File":"a.razor","Kind":"Razor"}""";
+        var used = new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } };
+        JsonSerializer.Serialize(1, used);
+        var diagnostic = WarningAndError.Diagnostics[0];
+
+        foreach (var (options, expected) in new[]
+                 {
+                     (new JsonSerializerOptions(), numbers),
+                     (new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } }, numbers),
+                     (new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() }, TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() }, names),
+                     (used, names),
+                 })
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(stream))
+                new CompilationDiagnosticJsonConverter().Write(writer, diagnostic, options);
+
+            Assert.That(System.Text.Encoding.UTF8.GetString(stream.ToArray()), Is.EqualTo(expected));
+            foreach (var text in new[] { numbers, names })
+            {
+                var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(text));
+                reader.Read();
+                Assert.That(new CompilationDiagnosticJsonConverter().Read(ref reader, typeof(CompilationDiagnostic), options), Is.EqualTo(diagnostic));
+            }
+        }
+    }
 }
+
+/// <summary>Contexts as an app without reflection has them. The generator takes a type with a converter as it is and does not look at its properties.</summary>
+[JsonSerializable(typeof(CompileResult))]
+internal sealed partial class ResultOnlyContext : JsonSerializerContext;
+
+[JsonSerializable(typeof(CompilationDiagnostic))]
+internal sealed partial class DiagnosticOnlyContext : JsonSerializerContext;
+
+[JsonSerializable(typeof(CompileResult))]
+[JsonSerializable(typeof(CompilationDiagnosticLevel))]
+[JsonSerializable(typeof(CompilationDiagnosticKind))]
+internal sealed partial class WithEnumsContext : JsonSerializerContext;
+
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(CompileResult))]
+[JsonSerializable(typeof(CompilationDiagnosticLevel))]
+[JsonSerializable(typeof(CompilationDiagnosticKind))]
+internal sealed partial class WithEnumNamesContext : JsonSerializerContext;
