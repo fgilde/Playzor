@@ -83,7 +83,7 @@
                             </MudMenuItem>
                             <MudDivider />
                         }
-                        @foreach (var version in package.Versions.Reverse())
+                        @foreach (var version in package.Versions?.Reverse() ?? Enumerable.Empty<PackageVersion>())
                         {
                             <MudMenuItem OnClick="@(() => Install(package, version))">
                                 <p style="@PackageVersionStyle(package, version)">@($"Install {version.Version}")</p>

@@ -116,7 +116,7 @@ public partial class PackageReferences
     {
         var installedPackage = _installed.FirstOrDefault(x => x.Id == package.Id);
         if (string.IsNullOrEmpty(installedPackage?.Version) || (installedPackage.Version.Contains("*") && installedPackage.Version != "*"))
-            return package.Versions.FirstOrDefault()?.Version ?? package.Version;
+            return package.Versions?.FirstOrDefault()?.Version ?? package.Version;
         return installedPackage.Version == "*" ? package.Version : installedPackage.Version;
     }
 

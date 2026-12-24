@@ -146,6 +146,9 @@ internal sealed class EditorHost : IAsyncDisposable
 
     public Task InvokeAsync(Func<Task> action) => _renderer.Dispatcher.InvokeAsync(action);
 
+    /// <summary>The components of a type that are rendered right now; with <paramref name="within"/> only those inside it.</summary>
+    public Task<List<T>> FindAsync<T>(IComponent within = null) => _renderer.Dispatcher.InvokeAsync(() => _renderer.Find<T>(within));
+
     /// <summary>Calls a handler the markup binds to.</summary>
     public Task InvokeAsync(string handler, params object[] args) => InvokeAsync(() =>
         (Task)typeof(PlayzorEditor).GetMethod(handler, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(Editor, args)!);
@@ -169,13 +172,37 @@ internal sealed class EditorHost : IAsyncDisposable
 
 internal sealed class BareRenderer(IServiceProvider services) : Renderer(services, NullLoggerFactory.Instance)
 {
+    private readonly List<int> _roots = [];
+
     public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
+
+    public List<T> Find<T>(IComponent within)
+    {
+        var found = new List<T>();
+        foreach (var root in _roots)
+            Walk(root, within == null);
+        return found;
+
+        void Walk(int componentId, bool inside)
+        {
+            var frames = GetCurrentRenderTreeFrames(componentId);
+            for (var i = 0; i < frames.Count; i++)
+            {
+                if (frames.Array[i].FrameType != RenderTreeFrameType.Component) continue;
+                var component = frames.Array[i].Component;
+                if (inside && component is T match) found.Add(match);
+                Walk(frames.Array[i].ComponentId, inside || ReferenceEquals(component, within));
+            }
+        }
+    }
 
     public Task<T> AddAsync<T>(Dictionary<string, object> parameters, Action<T> created = null) where T : IComponent => Dispatcher.InvokeAsync(async () =>
     {
         var component = (T)InstantiateComponent(typeof(T));
         created?.Invoke(component);
-        await RenderRootComponentAsync(AssignRootComponentId(component), ParameterView.FromDictionary(parameters));
+        var id = AssignRootComponentId(component);
+        _roots.Add(id);
+        await RenderRootComponentAsync(id, ParameterView.FromDictionary(parameters));
         return component;
     });
 

@@ -27,6 +27,7 @@ public class PlayzorEditorStartTests
     private const string Packages = CoreConstants.PackageRef;
     private const string Mine = "<h1>MINE</h1>";
     private const string SomePackage = "[{\"id\":\"Some.Package\",\"version\":\"1.0.0\"}]";
+    private const string Floating = "[{\"id\":\"Some.Package\",\"version\":\"1.*\"}]";
 
     public enum Source { Files, StoredRestored, StoredOffered, DefaultSnippet }
 
@@ -46,6 +47,12 @@ public class PlayzorEditorStartTests
         private readonly string _domId;
 
         public List<string> Events { get; } = [];
+
+        /// <summary>Set: every package search from now on fails with it.</summary>
+        public Exception SearchFails { get; set; }
+
+        /// <summary>The reference file of the sample the store has.</summary>
+        public string SamplePackages { get; set; } = "[]";
         public Dictionary<string, string> Storage { get; } = [];
         public EditorHost Host { get; private set; }
         public string Shown => Host.Monaco.GetValueOrDefault(_domId);
@@ -120,6 +127,16 @@ public class PlayzorEditorStartTests
 
         public Task RenderPageAsync() => Host.InvokeAsync(() => { Host.Page.Render(); return Task.CompletedTask; });
 
+        /// <summary>The packages panels on screen.</summary>
+        public Task<List<PackageReferences>> PanelsAsync() => Host.FindAsync<PackageReferences>();
+
+        /// <summary>What the packages panel calls after an install or uninstall, with all packages it has then.</summary>
+        public Task PanelChangesToAsync(params string[] ids) => Host.InvokeAsync("HandlePackagesChangedAsync",
+            (object)ids.Select(id => new NugetPackage { Id = id, Version = "2.0.0" }).ToArray());
+
+        /// <summary>The packages the reference file names.</summary>
+        public IEnumerable<(string Id, string Version)> Named => Newtonsoft.Json.JsonConvert.DeserializeObject<NugetPackage[]>(FileContent(Packages)).Select(p => (p.Id, p.Version));
+
         /// <summary>The user types into the editor on screen, which has to be there.</summary>
         public void Type(string text)
         {
@@ -155,15 +172,17 @@ public class PlayzorEditorStartTests
         {
             if (string.IsNullOrEmpty(searchString))
                 throw new ArgumentException("Search string cannot be null or empty.", nameof(searchString)); // as PlayzorApi
+            if (SearchFails != null)
+                throw SearchFails;
             _searchAsked.TrySetResult();
             await _steps[Step.PackageSearch].Task;
-            return new NugetResponse { Data = [new NugetPackage { Id = searchString, Version = "1.0.0" }] };
+            return new NugetResponse { Data = [new NugetPackage { Id = searchString, Version = "1.0.0", Versions = [new PackageVersion { Version = "0.9.0" }, new PackageVersion { Version = "1.0.0" }] }] };
         }
 
         Task<string> IPlayzorSnippetStore.SaveAsync(IEnumerable<CodeFile> files, CancellationToken cancellationToken) => throw new NotSupportedException();
         Task<IEnumerable<CodeFile>> IPlayzorSnippetStore.LoadAsync(string snippetId, CancellationToken cancellationToken) => throw new NotSupportedException();
         Task<IEnumerable<CodeFile>> IPlayzorSnippetStore.LoadSampleAsync(string sampleName, CancellationToken cancellationToken) =>
-            Task.FromResult<IEnumerable<CodeFile>>([F(Main, "sample"), F(Packages, "[]")]);
+            Task.FromResult<IEnumerable<CodeFile>>([F(Main, "sample"), F(Packages, SamplePackages)]);
         Task<Stream> IPlayzorApi.GetPackageAsync(string packageId, string version, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public ValueTask DisposeAsync() => Host.DisposeAsync();
@@ -453,5 +472,159 @@ public class PlayzorEditorStartTests
         await Task.Delay(30);
 
         Assert.That(snackbar.ShownSnackbars, Is.Empty);
+    }
+
+    /// <summary>A session whose packages name no version (the defaults of the editor) or a floating one.</summary>
+    private static Task<SlowStart> BeginWithAsync(bool floating, Breakpoint screen) => SlowStart.BeginAsync(Source.Files, screen, new()
+    {
+        [nameof(PlayzorEditor.Files)] = floating ? new[] { F(Main, Mine), F(Packages, Floating) } : [F(Main, Mine)],
+        [nameof(PlayzorEditor.DefaultPackages)] = null, // those of CoreConstants
+    });
+
+    /// <summary>The panel writes the reference file from its list, so it is there when that list is, and it renders whatever the search left of it.</summary>
+    [Test, Combinatorial]
+    public async Task The_packages_panel_comes_with_the_end_of_the_search_and_renders_however_it_ended(
+        [Values] bool floating, [Values] Search search, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        await using var start = await BeginWithAsync(floating, screen);
+        await start.ReachSearchAsync();
+        await start.RenderPageAsync();
+        Assert.That(start.Shown, Is.EqualTo(Mine));
+        Assert.That(await start.PanelsAsync(), Is.Empty, "while the search waits");
+
+        await start.EndSearchAsync(search);
+        await start.RenderPageAsync();
+        var panels = await start.PanelsAsync();
+        Assert.That(panels.Count, Is.EqualTo(screen == Breakpoint.Lg ? 1 : 0), "a small screen has the dialog only");
+        foreach (var panel in panels)
+        {
+            var menus = await start.Host.FindAsync<MudMenu>(panel);
+            Assert.That(menus.Count, Is.EqualTo(start.Named.Count()), "every package of the reference file is shown");
+            foreach (var menu in menus)
+                await start.Host.InvokeAsync(() => menu.OpenMenuAsync(EventArgs.Empty));
+        }
+
+        await start.RenderPageAsync();
+        Assert.That(start.Told, Is.EqualTo(search == Search.Answers ? [] : new[] { Severity.Warning }));
+        Assert.That(start.Installed, Is.EqualTo(start.Named.Select(p => p.Id)));
+
+        // the failure itself is nothing to report: the host hears what it hears after a search that answered
+        var packages = start.FileContent(Packages);
+        await start.Host.RunAsync();
+        Assert.That(start.FileContent(Packages), Is.EqualTo(packages));
+        Assert.That(start.Events, Is.EqualTo(floating ? [] : new[] { $"saved {Packages}={packages}" }));
+        start.Events.Clear();
+        await start.Host.RunAsync();
+        await start.RenderPageAsync();
+        Assert.That(start.Events, Is.Empty);
+        Assert.That(start.Told.Count(), Is.EqualTo(search == Search.Answers ? 0 : 1));
+    }
+
+    [Test, Combinatorial]
+    public async Task An_install_while_the_package_search_waits_is_not_possible(
+        [Values] Search search, [Values(Breakpoint.Xs, Breakpoint.Lg)] Breakpoint screen)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.Files, screen);
+        await start.ReachSearchAsync();
+        await start.RenderPageAsync();
+        Assert.That(await start.PanelsAsync(), Is.Empty);
+        await start.PanelChangesToAsync("New.One"); // the panel of before would have said so: it knew no package yet
+
+        Assert.That(start.FileContent(Packages), Is.EqualTo(SomePackage));
+        await start.EndSearchAsync(search);
+        Assert.That(start.Installed, Is.EqualTo(new[] { "Some.Package" }));
+        await start.Host.RunAsync();
+        Assert.That(start.FileContent(Packages), Is.EqualTo(SomePackage));
+        Assert.That(start.Events, Is.Empty);
+    }
+
+    [Test, Combinatorial]
+    public async Task An_install_after_a_package_search_that_failed_keeps_the_packages_of_the_reference_file(
+        [Values] bool floating, [Values(Search.Throws, Search.TimesOut)] Search search)
+    {
+        await using var start = await BeginWithAsync(floating, Breakpoint.Lg);
+        await start.ReachSearchAsync();
+        await start.EndSearchAsync(search);
+        await start.RenderPageAsync();
+        var named = start.Named.ToArray();
+        Assert.That(named.Select(p => p.Version), floating ? Is.EqualTo(new[] { "1.*" }) : Is.All.Null);
+
+        var panel = (await start.PanelsAsync()).Single();
+        await start.Host.InvokeAsync(() => (Task)typeof(PackageReferences).GetMethod("Install", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(panel, [new NugetPackage { Id = "New.One" }, new PackageVersion { Version = "2.0.0" }])!);
+        await start.RenderPageAsync();
+
+        Assert.That(start.Named, Is.EqualTo(named.Append(("New.One", "2.0.0"))), "with the versions the file named");
+        Assert.That(start.Installed, Is.EqualTo(start.Named.Select(p => p.Id)));
+    }
+
+    /// <summary>No list of packages can be made of such a file, so nothing may write one over it.</summary>
+    [TestCase("not json")]
+    [TestCase("null")]
+    [TestCase(null)]
+    public async Task A_reference_file_that_cannot_be_read_gets_no_packages_panel_and_keeps_its_text(string packages)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.Files, Breakpoint.Lg, new() { [nameof(PlayzorEditor.Files)] = new[] { F(Main, Mine), F(Packages, packages) } });
+        await start.ReachAsync(Step.Done);
+        await start.RenderPageAsync();
+
+        Assert.That(await start.PanelsAsync(), Is.Empty);
+        await start.PanelChangesToAsync("New.One");
+        Assert.That(start.FileContent(Packages), Is.EqualTo(packages));
+
+        // as before this round: the dialog asks first, and does not open on what it cannot read
+        Assert.That(async () => await start.Host.InvokeAsync("EditPackageReferencesAsync", false).WaitAsync(TimeSpan.FromSeconds(10)),
+            Throws.InstanceOf<Newtonsoft.Json.JsonException>().Or.InstanceOf<ArgumentNullException>());
+        Assert.That(start.FileContent(Packages), Is.EqualTo(packages));
+        await start.Host.RunAsync();
+        Assert.That(start.Events, Is.Empty);
+    }
+
+    [TestCase(Breakpoint.Xs)]
+    [TestCase(Breakpoint.Lg)]
+    public async Task The_package_dialog_does_not_open_when_its_search_fails(Breakpoint screen)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.Files, screen);
+        await start.ReachAsync(Step.Done);
+        start.SearchFails = new System.Net.Http.HttpRequestException("offline");
+
+        Assert.That(async () => await start.Host.InvokeAsync("EditPackageReferencesAsync", false).WaitAsync(TimeSpan.FromSeconds(10)),
+            Throws.InstanceOf<System.Net.Http.HttpRequestException>());
+        Assert.That(start.FileContent(Packages), Is.EqualTo(SomePackage));
+        Assert.That(start.Told, Is.Empty);
+    }
+
+    [TestCase(Breakpoint.Xs)]
+    [TestCase(Breakpoint.Lg)]
+    public async Task A_sample_whose_package_search_fails_ends_in_the_message_of_the_sample(Breakpoint screen)
+    {
+        var compiled = 0;
+        await using var start = await SlowStart.BeginAsync(Source.Files, screen, new()
+        {
+            [nameof(PlayzorEditor.OnCompiled)] = EventCallback.Factory.Create<CompileToAssemblyResult>(this, () => compiled++),
+        });
+        await start.ReachAsync(Step.Done);
+        start.SearchFails = new System.Net.Http.HttpRequestException("offline");
+        start.SamplePackages = Floating;
+
+        await start.Host.InvokeAsync("SelectSampleAsync", "x");
+        await start.RenderPageAsync();
+
+        Assert.That(start.Told, Is.EqualTo(new[] { Severity.Error }));
+        Assert.That(compiled, Is.Zero);
+    }
+
+    [TestCase(Breakpoint.Xs)]
+    [TestCase(Breakpoint.Lg)]
+    public async Task A_stored_session_restored_while_the_package_search_fails_throws_as_before(Breakpoint screen)
+    {
+        await using var start = await SlowStart.BeginAsync(Source.StoredOffered, screen);
+        await start.ReachAsync(Step.Done);
+        start.SearchFails = new System.Net.Http.HttpRequestException("offline");
+
+        Assert.That(async () => await start.Host.InvokeAsync(() => start.Host.Editor.RestoreStoredSessionAsync()),
+            Throws.InstanceOf<System.Net.Http.HttpRequestException>());
+        await start.RenderPageAsync();
+        Assert.That(start.Told, Is.Empty);
     }
 }

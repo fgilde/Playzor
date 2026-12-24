@@ -189,8 +189,11 @@
                 {
                     <MudExDockItem Id="packages" Title="@L["Packages"]" StackWith="@(HasPanel(PlayzorPanels.Errors) ? "errors" : null)"
                                    Direction="DockDirection.Below" CanPopout="true" Renderer="DockRendererMode.Always">
-                        <PackageReferences InstalledPackages="@_installedPackages" MaxHeight="none"
-                                           SelectedPackagesChanged="HandlePackagesChangedAsync" />
+                        @if (PackagesPanelMayWrite)
+                        {
+                            <PackageReferences InstalledPackages="@_installedPackages" MaxHeight="none"
+                                               SelectedPackagesChanged="HandlePackagesChangedAsync" />
+                        }
                     </MudExDockItem>
                 }
 

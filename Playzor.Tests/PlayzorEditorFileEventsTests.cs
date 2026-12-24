@@ -406,7 +406,7 @@ public class PlayzorEditorFileEventsTests
     }
 
     [Test]
-    public async Task Files_set_while_the_package_search_fails_keep_their_packages()
+    public async Task Files_set_while_the_package_search_fails_throw_as_before()
     {
         const string packages = "[{\"id\":\"Some.Package\",\"version\":\"1.0.0\"}]";
         var api = new HangingSearch();
@@ -414,26 +414,29 @@ public class PlayzorEditorFileEventsTests
         var replacing = host.InvokeAsync(() => host.Editor.SetFilesAsync([F(Main, "a"), F(Packages, packages)]));
         await api.Asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
         api.Answer.SetException(new System.Net.Http.HttpRequestException("offline"));
-        await replacing;
+        Assert.That(async () => await replacing, Throws.InstanceOf<System.Net.Http.HttpRequestException>());
 
-        var installed = (NugetPackage[])typeof(PlayzorEditor).GetField("_installedPackages", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(host.Editor);
-        Assert.That(installed.Select(p => (p.Id, p.Version)), Is.EqualTo(new[] { ("Some.Package", "1.0.0") }));
-        Assert.That(host.Snackbar.ShownSnackbars.Single().Severity, Is.EqualTo(Severity.Warning));
+        // only the start goes on after a search that failed; the files are the host's all the same
+        Assert.That(host.Snackbar.ShownSnackbars, Is.Empty);
         await host.RunAsync();
         Assert.That(_events, Is.Empty);
         Assert.That(host.Editor.GetFiles().Select(f => f.Content), Is.EqualTo(new[] { "a", packages }));
     }
 
     [Test]
-    public async Task An_upload_is_reported_also_when_the_package_search_fails()
+    public async Task An_upload_while_the_package_search_fails_throws_as_before_and_is_reported_with_the_next_run()
     {
         const string packages = "[{\"id\":\"Some.Package\",\"version\":\"1.0.0\"}]";
         var api = new HangingSearch();
         api.Answer.SetException(new System.Net.Http.HttpRequestException("offline"));
         await using var host = await HostAsync(Session(), api: api);
 
-        await host.InvokeAsync(() => host.Editor.TakeUploadAsync([Upload(Main, "<h1>up</h1>"), Upload(Packages, packages)]));
+        Assert.That(async () => await host.InvokeAsync(() => host.Editor.TakeUploadAsync([Upload(Main, "<h1>up</h1>"), Upload(Packages, packages)])),
+            Throws.InstanceOf<System.Net.Http.HttpRequestException>());
+        Assert.That(host.Snackbar.ShownSnackbars, Is.Empty);
+        Assert.That(_events, Is.Empty);
 
+        await host.RunAsync();
         Assert.That(_events, Is.EqualTo(new[] { $"saved {Main}=<h1>up</h1>", $"saved {Packages}={packages}" }));
     }
 

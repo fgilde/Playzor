@@ -340,6 +340,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (replacement != _replacements) return false;
 
         _installedPackages = installed;
+        _packagesKnown = true;
         StateHasChanged();
         return true;
     }
@@ -373,6 +374,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private bool _compiledOnce;
     private bool _sessionKnown; // the start has the files of the session: editors may start, the state may be stored
     private bool _ready; // and the package search has ended as well
+    private bool _packagesKnown; // the installed packages are those of the reference file, by a lookup or as the file names them
+
+    /// <summary>The panel writes the reference file from its list, so not before that list holds the packages of the file.</summary>
+    private bool PackagesPanelMayWrite => _ready && _packagesKnown;
     private IPlayzorSnippetStore _resolvedStore;
     private IReadOnlyList<string> _storeSamples = Array.Empty<string>();
     private string _previewError;
@@ -508,9 +513,12 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         StateHasChanged();
 
         replacements = _replacements;
-        var installed = await GetInstalledAsync();
-        if (replacements == _replacements)
+        var installed = await GetInstalledForStartAsync();
+        if (replacements == _replacements && installed != null)
+        {
             _installedPackages = installed;
+            _packagesKnown = true;
+        }
 
         _ready = true;
 
@@ -1289,6 +1297,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private async Task EditPackageReferencesAsync(bool fromBottom)
     {
         _installedPackages = await GetInstalledAsync();
+        _packagesKnown = true;
         var dialog = await DialogService.ShowComponentInDialogAsync<PackageReferences>(L["Manage Nuget packages"], "",
             cmp => cmp.InstalledPackages = _installedPackages,
             new DialogParameters { { nameof(MudExMessageDialog.Icon), MudExIcons.Custom.Brands.ColorFull.Nuget } },
@@ -1310,6 +1319,8 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     private async Task HandlePackagesChangedAsync(NugetPackage[] packages)
     {
+        if (!PackagesPanelMayWrite) return;
+
         SetPackages(packages ?? Array.Empty<NugetPackage>());
         await SaveStateAsync(false);
         StateHasChanged();
@@ -1337,6 +1348,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                 return;
 
             _installedPackages = await GetInstalledAsync();
+            _packagesKnown = true;
         }
         catch
         {
@@ -1352,19 +1364,26 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                Content = JsonConvert.SerializeObject(DefaultPackages ?? CoreConstants.DefaultPackages, CoreConstants.PackageSerializerSettings)
            });
 
-    /// <summary>
-    /// The packages of the reference file as the package search knows them. Never throws: when the search fails or
-    /// times out the user is told, and the packages come back as the file names them, so none counts as uninstalled.
-    /// </summary>
     private async Task<NugetPackage[]> GetInstalledAsync()
+    {
+        var refFile = EnsureReferenceFile();
+        var tasks = JsonConvert.DeserializeObject<List<NugetPackage>>(refFile.Content)
+            .Select(x => PackageSearch.SearchForPackagesAsync(x.Id, 1));
+        var results = await Task.WhenAll(tasks);
+        return results.SelectMany(r => r.Data).ToArray();
+    }
+
+    /// <summary>
+    /// The lookup of the start, which a failing or timed out package search must not end: the user is told, and the
+    /// packages come back as the reference file names them, so none counts as uninstalled. Null when the file
+    /// cannot be read. Every other caller of <see cref="GetInstalledAsync"/> gets its exception.
+    /// </summary>
+    private async Task<NugetPackage[]> GetInstalledForStartAsync()
     {
         var references = EnsureReferenceFile().Content;
         try
         {
-            var tasks = JsonConvert.DeserializeObject<List<NugetPackage>>(references)
-                .Select(x => PackageSearch.SearchForPackagesAsync(x.Id, 1));
-            var results = await Task.WhenAll(tasks);
-            return results.SelectMany(r => r.Data).ToArray();
+            return await GetInstalledAsync();
         }
         catch (Exception e)
         {
@@ -1378,7 +1397,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             }
             catch
             {
-                return Array.Empty<NugetPackage>(); // a reference file that cannot be read names none
+                return null;
             }
         }
     }

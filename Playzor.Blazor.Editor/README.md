@@ -44,7 +44,7 @@ Two more things are needed, and the editor tells you when one is missing:
   `app.MapPlayzorApi()`, or point the editor at a public playground:
   `AddPlayzor(o => o.BaseAddress = PlayzorApiOptions.PlayzorNet)`. The editor does not wait for its
   package search: the files are there at once, and when the search fails or times out the editor says
-  so and goes on with the packages as `__Packages.ref` names them.
+  so and goes on with the packages as `__Packages.ref` names them. The packages panel shows when the search has ended; it stays empty while `__Packages.ref` cannot be read.
 * **A preview page.** The compiled component runs in a second WebAssembly instance. Reference
   [Playzor.UserComponents](https://www.nuget.org/packages/Playzor.UserComponents), follow its
   readme, then point `CompiledPreviewUrl` at that route.
