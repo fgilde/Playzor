@@ -99,5 +99,10 @@ and a name are both read.
   blocks, components or `@if`) can overflow the stack inside razor or roslyn, which ends the process; no `catch` and no
   cancellation token helps. Where razor or roslyn notice it in time you get the error `PLZ0001` instead, which names no
   file.
+* The package sets no bound on the number of files, the size of the source, memory, time, the size of the output or the
+  number of diagnostics. That is the caller's job: a worker process it can stop, and limits before and after the call.
+  Never send the text of an exception to a user, it can name a folder of the server.
+* The same request against the same references gives the same bytes, so a result can be hashed, compared and cached.
+  `[assembly: AssemblyVersion("1.0.*")]` is an error for that reason (`CS8357`).
 * `CompileAsync` throws an `ArgumentException` for a request no compile can work with: two files with one path, a double
   quote, a control character or a line break in a path, a C# keyword in the root namespace.

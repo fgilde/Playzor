@@ -37,6 +37,11 @@ Panels can be dragged into their own browser window. Blazor delivers dom events 
 of the page it started in, so a panel over there would be dead without that last script: it records
 the listeners and replays them into the popout window.
 
+`playzor-editor.js` has to be the one of the same version as the assemblies. A script an update left in the browser's
+cache lacks what the new editor calls, which then fails, for example with "The value 'Playzor.Preview.navigate' is not a
+function." So give the address something that changes with the version (`js/playzor-editor.js?v=1.2.0`), or use the cache
+busting your host has.
+
 Two more things are needed, and the editor tells you when one is missing (not about the preview page with a
 [`CompileHandler`](#compiling-on-the-host)):
 
@@ -74,6 +79,10 @@ turned NuGet off it fails at the start.
 | `StateKey` | – | Storage prefix, so two editors do not share a session |
 | `SnippetStore` | from DI | `IPlayzorSnippetStore` used by save and samples |
 | `SnippetId` / `SnippetIdChanged` | – | Id of the loaded snippet, set after saving |
+
+**When your host owns the files, set `PersistState="false"`.** It is on by default, also with `Files`: every save then puts
+your files into the browser's local storage too, where they stay. An editor that starts with `Files` does not read them,
+but one that starts without and gets its files later (`Files` or `SetFilesAsync`) offers the stored session over them.
 
 **Changing files from your code:** a new `Content` on a `CodeFile` the editor already holds does not reach an open editor.
 Hand in a new set through `Files` or `SetFilesAsync`.
@@ -206,8 +215,9 @@ The assembly comes from your server, and the page takes it while blazor starts. 
 
 `/compiled/latest.dll` stands for wherever your server keeps the result of the compile, see the sample endpoint in the
 [Playzor.Compiler readme](https://www.nuget.org/packages/Playzor.Compiler). The path is resolved on the preview's origin:
-serve it there, or give the full address of your server and allow it with CORS. Otherwise the preview keeps showing the
-empty stand-in.
+serve it there, or give the full address of your server and allow it with CORS. Where the path is missing and answers 404,
+the preview keeps showing the empty stand-in. With a full address and no CORS the `fetch` itself fails, and the preview
+does not start at all.
 
 ### Leaving the compiler out of the download
 
@@ -230,7 +240,8 @@ then does not download. `Playzor.Compiler` and `Playzor.Core` stay.
 
 `AddPlayzor()` may stay, it loads none of the five. What needs them is compiling in the browser (an editor without
 `CompileHandler`, `CompilationService`, `RazorCompiler`) and reading `CompilationDiagnostic.Severity` anywhere; use
-`Level`.
+`Level`. Read the compile result with System.Text.Json, as the sample above does: Newtonsoft.Json looks at every member
+of a diagnostic, `Severity` included, and throws a `FileNotFoundException` for `Microsoft.CodeAnalysis` at the first one.
 
 This works in a normal (trimmed) release build, not in an AOT build: with `RunAOTCompilation` and the assemblies left
 out the app does not start in 1.2.0 (a .NET problem with lazily loaded assemblies in AOT builds is part of it), so an
@@ -334,9 +345,11 @@ layout menu is different: it stores the dock layout as it is, file paths include
 is stored without any further action. With `RememberLayout` it is kept from the first change on and the editor starts
 with it. With `PersistState` alone it belongs to the stored session: it is kept from the first save of the session on
 (for example a run, a change of the packages, or adding, renaming, deleting, opening, closing or uploading a file) and
-comes back with that session, at once with `AutoRestoreState`, otherwise when the user restores it, unless
-`InitialLayoutJson` is set without `RememberLayout`: then that one is used. A closed panel stays closed; the panels menu
-and "Reset layout" bring it back. In an editor that shows neither menu (`ToolButtons` without
-`PlayzorToolButtons.Panels` and `PlayzorToolButtons.Layout`) a layout with a closed panel is neither stored with the
-session nor remembered, so splitter positions and tabs opened while a panel is closed are not kept either, and such a
-layout stored by an older version is ignored at the next start. The packages panel does not count, it opens on demand.
+comes back with that session, at once with `AutoRestoreState`, otherwise when the user restores it. A closed panel stays
+closed; the panels menu and "Reset layout" bring it back. The exception is
+`InitialLayoutJson` without `RememberLayout`: then every start uses that one, whatever the user closed or moved.
+
+In an editor that shows neither menu (`ToolButtons` without `PlayzorToolButtons.Panels` and
+`PlayzorToolButtons.Layout`) a layout with a closed panel is neither stored with the session nor remembered, so splitter
+positions and tabs opened while a panel is closed are not kept either, and such a layout stored by an older version is
+ignored at the next start. The packages panel does not count, it opens on demand.
