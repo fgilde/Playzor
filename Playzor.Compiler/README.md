@@ -98,7 +98,15 @@ and a name are both read.
 * **Compile foreign code in a process of its own.** Deeply nested source (thousands of parentheses, `!`, nested lambda
   blocks, components or `@if`) can overflow the stack inside razor or roslyn, which ends the process; no `catch` and no
   cancellation token helps. Where razor or roslyn notice it in time you get the error `PLZ0001` instead, which names no
-  file.
+  file, or `CS8078` from the C# parser.
+* How deep is too deep depends on the stack of the threads that compile: by default 1.5 MB on Windows and Alpine, on other
+  Linux what `ulimit -s` says, usually 8 MB. Measured in a fresh process on .NET 10; code the runtime has optimised gets
+  up to twice as deep:
+
+  | Stack | Nested `<div>` in a `.razor` file | Nested parentheses in a `.cs` file |
+  |---|---|---|
+  | 1.5 MB (Windows) | `PLZ0001` from about 1,250, no overflow up to 30,000 | overflow from about 1,600, `CS8078` can come before it |
+  | 8 MB (Ubuntu) | `PLZ0001` from about 9,200, no overflow up to 30,000 | overflow from about 9,400, `PLZ0001` at 20,000, overflow again at 30,000 |
 * The package sets no bound on the number of files, the size of the source, memory, time, the size of the output or the
   number of diagnostics. That is the caller's job: a worker process it can stop, and limits before and after the call.
   Never send the text of an exception to a user, it can name a folder of the server.
