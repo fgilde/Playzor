@@ -38,7 +38,7 @@ byte[]? latest = null;   // one for everybody, a real host keeps one per user
 app.MapPost("/api/compile", async (List<CodeFile> files, CancellationToken ct) =>
 {
     using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-    limit.CancelAfter(TimeSpan.FromSeconds(30));   // the time limit of a compile
+    limit.CancelAfter(TimeSpan.FromSeconds(30));   // cancels the compile, not at once
     var request = new CompileRequest(files) { AddUiProviders = true };   // for a preview
     var result = await Task.Run(() => compiler.CompileAsync(request, limit.Token), limit.Token);
     if (result.Succeeded) latest = result.Assembly;
@@ -52,7 +52,9 @@ app.Run();
 ```
 
 The sample compiles in the web server's process. For code of people you do not trust, compile in a process of its own,
-see [Good to know](#good-to-know).
+see [Good to know](#good-to-know). The token is no hard limit: it is looked at between razor files and inside roslyn, not
+while razor works on one file. A real host also puts the endpoint behind its sign-in and keeps the result per user or per
+app; the sample does neither, so whoever reaches the `POST` decides what every preview runs.
 
 ## Public types
 

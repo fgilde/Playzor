@@ -181,6 +181,11 @@ It renders the main component itself. The stand-in of the package has that name 
 <Try.UserComponents.__Main />
 ```
 
+`MudBlazor` and `AddMudServicesWithExtensions()` come from the `MudBlazor.Extensions` package, which the preview app
+references; the default `Usings` of a `CompileRequest` need it too. Its `index.html` loads
+`_content/MudBlazor/MudBlazor.min.css` and, for the popovers, `_content/MudBlazor/MudBlazor.min.js`, which the excerpt
+below leaves out.
+
 The assembly comes from your server, and the page takes it while blazor starts. Every run loads the page again, with a
 `_cb` in its address:
 
@@ -200,7 +205,9 @@ The assembly comes from your server, and the page takes it while blazor starts. 
 ```
 
 `/compiled/latest.dll` stands for wherever your server keeps the result of the compile, see the sample endpoint in the
-[Playzor.Compiler readme](https://www.nuget.org/packages/Playzor.Compiler).
+[Playzor.Compiler readme](https://www.nuget.org/packages/Playzor.Compiler). The path is resolved on the preview's origin:
+serve it there, or give the full address of your server and allow it with CORS. Otherwise the preview keeps showing the
+empty stand-in.
 
 ### Leaving the compiler out of the download
 
@@ -323,12 +330,13 @@ With `RememberLayout` the editor starts with the first of these that there is: t
 files other than the main one, so sessions with other files can share it under one `StateKey`. "Save layout" in the
 layout menu is different: it stores the dock layout as it is, file paths included, also with `PersistState` off.
 
-**What comes back after a reload.** The layout the user left, closed panels, sizes and popped out panels included,
-without any further action. With `RememberLayout` it is kept from the first change on and the editor starts with it.
-With `PersistState` alone it belongs to the stored session: it is kept from the first save of the session on (a run, or
-adding, renaming, opening, closing or uploading a file) and comes back with that session, at once with
-`AutoRestoreState`, otherwise when the user restores it. A closed panel stays closed; the panels menu and "Reset layout"
-bring it back. In an editor that shows neither menu (`ToolButtons` without `PlayzorToolButtons.Panels` and
-`PlayzorToolButtons.Layout`) a layout with a closed panel is not stored with the session as a whole, so splitter
-positions and tabs opened while a panel is closed are not kept either, and such a layout stored by an older version is
-ignored at the next start. The packages panel does not count, it opens on demand.
+**What comes back after a reload.** The layout the user left, closed panels, sizes and popped out panels included: it
+is stored without any further action. With `RememberLayout` it is kept from the first change on and the editor starts
+with it. With `PersistState` alone it belongs to the stored session: it is kept from the first save of the session on
+(for example a run, a change of the packages, or adding, renaming, deleting, opening, closing or uploading a file) and
+comes back with that session, at once with `AutoRestoreState`, otherwise when the user restores it, unless
+`InitialLayoutJson` is set without `RememberLayout`: then that one is used. A closed panel stays closed; the panels menu
+and "Reset layout" bring it back. In an editor that shows neither menu (`ToolButtons` without
+`PlayzorToolButtons.Panels` and `PlayzorToolButtons.Layout`) a layout with a closed panel is neither stored with the
+session nor remembered, so splitter positions and tabs opened while a panel is closed are not kept either, and such a
+layout stored by an older version is ignored at the next start. The packages panel does not count, it opens on demand.
