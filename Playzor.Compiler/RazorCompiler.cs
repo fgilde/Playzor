@@ -24,6 +24,7 @@ public sealed class RazorCompiler
     private static readonly CSharpCompilationOptions CompilationOptions = new(
         OutputKind.DynamicallyLinkedLibrary,
         optimizationLevel: OptimizationLevel.Release,
+        deterministic: true,
         concurrentBuild: !OperatingSystem.IsBrowser(),
         // Visual Studio disables these two as well
         specificDiagnosticOptions:
@@ -57,6 +58,7 @@ public sealed class RazorCompiler
         (await CompileWithCompilationAsync(request, ct).ConfigureAwait(false)).Result;
 
     /// <summary>Also hands out the final compilation; null when an error ended the run before it.</summary>
+    // used by Playzor.Core across packages: the signature stays
     internal async Task<(CompileResult Result, CSharpCompilation? Compilation)> CompileWithCompilationAsync(CompileRequest request, CancellationToken ct)
     {
         var files = CheckRequest(request);
@@ -250,6 +252,7 @@ public sealed class RazorCompiler
         CSharpSyntaxTree.ParseText(code, ParseOptions, path, cancellationToken: ct);
 
     /// <summary>The path the engine knows a file by: relative, forward slashes.</summary>
+    // used by Playzor.Core across packages: the signature stays
     internal static string NormalizePath(string path) => path.Replace('\\', '/').TrimStart('/');
 
     private static bool HasErrors(IEnumerable<CompilationDiagnostic> diagnostics) =>

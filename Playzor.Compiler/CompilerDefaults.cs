@@ -36,6 +36,7 @@ public static class CompilerDefaults
 
     internal const string DefaultRazorFileContentFormat = "<h1>{0}</h1>";
 
+    // used by Playzor.Core across packages: the signature stays (the constants are compiled into it)
     internal static readonly string DefaultCSharpFileContentFormat =
         @$"namespace {RootNamespace}
 {{{{

@@ -75,6 +75,19 @@ public class RazorCompilerRobustnessTests
         }
     }
 
+    [Test] public async Task The_same_request_gives_the_same_bytes()
+    {
+        // what the compilers name themselves: an anonymous type, a closure, a state machine, the handlers and keys of razor
+        var request = Request(
+            ("__Main.razor", "<Card /><button @onclick=\"() => _n++\">@_n</button>\n@code { int _n; Func<int> F() { var a = new { N = _n }; return () => a.N; } }"),
+            ("Components/Card.razor", "<p>c</p>"),
+            ("Calc.cs", "namespace Try.UserComponents; public class Calc { public async System.Threading.Tasks.Task M() => await System.Threading.Tasks.Task.Yield(); }"));
+        var first = await RazorCompilerTests.Compiler.CompileAsync(request);
+        var second = await new RazorCompiler(new TestReferences()).CompileAsync(request);
+        Assert.That(first.Succeeded, Is.True);
+        Assert.That(second.Assembly, Is.EqualTo(first.Assembly));
+    }
+
     [Test] public void Bad_requests_are_refused()
     {
         Assert.That(async () => await RazorCompilerTests.Compiler.CompileAsync(null), Throws.ArgumentNullException);

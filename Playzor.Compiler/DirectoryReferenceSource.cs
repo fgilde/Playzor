@@ -30,10 +30,21 @@ public sealed class DirectoryReferenceSource : IReferenceSource
         {
             ct.ThrowIfCancellationRequested();
             if (IsManaged(path))
-                references.Add(MetadataReference.CreateFromFile(path));
+                references.Add(CreateReference(path));
         }
 
         return references.AsReadOnly();
+    }
+
+    /// <summary>
+    /// <see cref="MetadataReference.CreateFromFile(string, MetadataReferenceProperties, DocumentationProvider)"/>, but messages
+    /// about the assembly show its file name only: the folder is nothing for the people whose code is compiled.
+    /// </summary>
+    private static MetadataReference CreateReference(string path)
+    {
+        // read as a whole, so the file is closed again. Nobody disposes the metadata: it lives as long as the reference
+        var module = ModuleMetadata.CreateFromStream(File.OpenRead(path), PEStreamOptions.PrefetchEntireImage);
+        return AssemblyMetadata.Create(module).GetReference(display: Path.GetFileName(path));
     }
 
     private static bool IsManaged(string path)

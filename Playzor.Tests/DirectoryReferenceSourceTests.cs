@@ -1,5 +1,12 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Reflection.PortableExecutable;
+using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.CodeAnalysis;
 using NUnit.Framework;
 using Playzor.Compiler;
 using Playzor.Tests.Support;
@@ -48,5 +55,65 @@ public class DirectoryReferenceSourceTests
         Copy("System.Runtime", missing);
 
         Assert.That(await source.GetReferencesAsync(), Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task A_diagnostic_about_an_assembly_does_not_name_the_folder()
+    {
+        Copy("System.Private.CoreLib");
+        Copy("System.Runtime");
+        Copy("System.Linq");
+
+        // CS0009: the header says there is metadata, and there is none
+        var broken = File.ReadAllBytes(TestAssemblies.ByName["System.Collections"]);
+        int metadata;
+        using (var pe = new PEReader(new MemoryStream(broken)))
+            metadata = pe.PEHeaders.MetadataStartOffset;
+        broken.AsSpan(metadata, 16).Clear();
+        File.WriteAllBytes(Path.Combine(_dir, "Broken.dll"), broken);
+
+        var r = await new RazorCompiler(new DirectoryReferenceSource(_dir)).CompileAsync(RazorCompilerTests.Request(("A.cs", "public class A { }")));
+
+        Assert.That(r.Diagnostics.Select(d => d.Code), Does.Contain("CS0009"));
+        Assert.That(r.Diagnostics.Select(d => d.Description), Has.Some.Contains("Broken.dll").And.None.Contains(_dir));
+    }
+
+    [Test]
+    public async Task A_loaded_assembly_is_not_locked()
+    {
+        Copy("System.Runtime");
+        await new DirectoryReferenceSource(_dir).GetReferencesAsync();
+        Assert.That(() => File.Delete(Path.Combine(_dir, "System.Runtime.dll")), Throws.Nothing);
+    }
+
+    /// <summary>Lets the calls in together and keeps what each got.</summary>
+    private sealed class Together(IReferenceSource source, int calls) : IReferenceSource
+    {
+        private readonly Barrier _barrier = new(calls);
+        public ConcurrentBag<IReadOnlyList<MetadataReference>> Lists { get; } = [];
+
+        public async ValueTask<IReadOnlyList<MetadataReference>> GetReferencesAsync(CancellationToken ct = default)
+        {
+            Assert.That(_barrier.SignalAndWait(TimeSpan.FromSeconds(30), ct), Is.True);
+            var list = await source.GetReferencesAsync(ct);
+            Lists.Add(list);
+            return list;
+        }
+    }
+
+    [Test]
+    public async Task Two_first_compiles_at_once_load_the_folder_once()
+    {
+        Copy("System.Private.CoreLib");
+        Copy("System.Runtime");
+        var source = new Together(new DirectoryReferenceSource(_dir), 2);
+        var compiler = new RazorCompiler(source);
+
+        var results = await Task.WhenAll(new[] { "A", "B" }.Select(name => Task.Run(() =>
+            compiler.CompileAsync(RazorCompilerTests.Request((name + ".cs", $"public class {name} {{ }}"))))));
+
+        Assert.That(results.Select(r => r.Succeeded), Is.All.True);
+        Assert.That(source.Lists, Has.Count.EqualTo(2));
+        Assert.That(source.Lists.Distinct().Count(), Is.EqualTo(1), "one list for both");
     }
 }
