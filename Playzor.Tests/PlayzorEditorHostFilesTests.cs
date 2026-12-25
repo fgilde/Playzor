@@ -1104,16 +1104,20 @@ public class PlayzorEditorHostFilesTests
     [TestCase(false, false, null)]
     public async Task A_session_taken_from_the_offer_brings_its_own_layout_and_otherwise_the_dock_stays(bool ownLayout, bool remembered, int? applied)
     {
-        var (js, _) = BrowserWithSession(ownLayout, remembered);
+        var (js, storage) = BrowserWithSession(ownLayout, remembered);
+        // with every file it needs: a missing one would be added and saved on the way, and the layout with it
+        storage[Keys.Code] = JsonSerializer.Serialize(new[] { F(Main, "<h1>stored</h1>"), F(Packages, "[]") }.ToDictionary(f => f.Path));
+        if (!ownLayout) storage[Keys.Layout] = "not json"; // one that cannot be used is none
         await using var host = await HostAsync(null, Restoring(offered: true), js, Breakpoint.Lg);
         Assert.That(Size(await StartLayoutAsync(host)), Is.EqualTo(remembered ? 777 : 111), "until the offer is taken: as without a stored session");
 
-        var dock = await DockAsync(host);
+        var dock = await DockAsync(host, ConsoleClosed); // the user closed a panel meanwhile
         await host.InvokeAsync(host.Editor.RestoreStoredSessionAsync);
 
         Assert.That(Content(host, Main), Is.EqualTo("<h1>stored</h1>"));
         Assert.That(dock.Calls.Where(c => c.Name == "fromJSON").Select(c => (int?)Size((string)c.Args[0])), Is.EqualTo(applied == null ? [] : new[] { applied }),
             "without a layout of its own the dock keeps the remembered or the first one it started with, and what the user did to it since");
+        Assert.That(storage[Keys.Layout], ownLayout ? Does.Contain("555") : Is.EqualTo(ConsoleClosed), "what is on screen is there after a reload");
     }
 
     [Test]
@@ -1509,6 +1513,19 @@ public class PlayzorEditorHostFilesTests
 
         Assert.That(Written(js), Is.Empty);
         Assert.That(js.Calls.Select(c => c.Name), Does.Contain(PlayzorJs.Dock.Unwatch));
+    }
+
+    [TestCase(PlayzorJs.Dispose, PlayzorJs.Dock.Unwatch)]
+    [TestCase(PlayzorJs.Dock.Unwatch, PlayzorJs.Dispose)]
+    public async Task A_script_that_fails_while_disposing_does_not_keep_the_other_one_from_running(string failing, string other)
+    {
+        var (js, _) = Browser();
+        var host = await HostAsync(null, Persisting(true, true), js, Breakpoint.Lg);
+        js.Answers[failing] = _ => throw new JSException("gone");
+
+        await host.DisposeAsync();
+
+        Assert.That(js.Calls.Select(c => c.Name), Does.Contain(other));
     }
 
     /// <summary>The layout in storage belongs to the files next to it: with the default snippet on screen it is that of the offered session.</summary>

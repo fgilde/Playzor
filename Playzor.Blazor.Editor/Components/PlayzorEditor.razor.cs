@@ -769,8 +769,16 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         _hostCompile.Cancel();
         try
         {
-            JsRuntime.InvokeVoid(PlayzorJs.Dispose);
             JsRuntime.InvokeVoid(PlayzorJs.Dock.Unwatch, DockId);
+        }
+        catch
+        {
+            // the circuit may already be gone
+        }
+
+        try
+        {
+            JsRuntime.InvokeVoid(PlayzorJs.Dispose);
         }
         catch
         {
@@ -865,7 +873,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         _storedSession = null;
 
         if (!await ReplaceSessionAsync(session.Files.Values)) return;
-        _sessionStored = true;
+        _sessionStored = session.Layout != null; // without one the save below takes the layout on screen along
 
         foreach (var path in session.OpenFiles)
             await OpenTabAsync(path);
