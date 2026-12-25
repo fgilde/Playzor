@@ -47,6 +47,21 @@ public class RazorCompilerRobustnessTests
     private static readonly string TooDeep =
         string.Concat(Enumerable.Repeat("<div>", 2000)) + string.Concat(Enumerable.Repeat("</div>", 2000));
 
+    /// <summary>
+    /// Compiles <see cref="TooDeep"/> where it is too deep on every platform. The default stack does not do: it has 1.5 MB on
+    /// Windows, but usually 8 MB on Linux, where the same source compiles. On this one razor stops at 400 to 800 levels,
+    /// depending on how far the runtime has optimised it.
+    /// </summary>
+    private static Task<CompileResult> CompileOnSmallStack(CompileRequest request, CancellationToken ct = default)
+    {
+        Task<CompileResult> compile = null;
+        var thread = new Thread(() => compile = RazorCompilerTests.Compiler.CompileAsync(request, ct), maxStackSize: 512 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.That(compile.IsCompleted, Is.True, "The compile left the thread, so the size of its stack says nothing.");
+        return compile;
+    }
+
     [Test] public void A_cancelled_token_stops_before_any_work()
     {
         var references = new CountingReferences();
@@ -139,7 +154,7 @@ public class RazorCompilerRobustnessTests
     {
         using var cts = new CancellationTokenSource();
         var request = Request((path, TooDeep)) with { Usings = new ActingList<string>(cts.Cancel) };
-        Assert.That(async () => await RazorCompilerTests.Compiler.CompileAsync(request, cts.Token), Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(async () => await CompileOnSmallStack(request, cts.Token), Throws.InstanceOf<OperationCanceledException>());
     }
 
     // in a folder razor meets the file earlier, while the usings are collected
@@ -147,7 +162,7 @@ public class RazorCompilerRobustnessTests
     [TestCase("Pages/Home.razor")]
     public async Task Source_that_is_nested_too_deeply_is_an_error_of_the_result(string path)
     {
-        var r = await RazorCompilerTests.Compiler.CompileAsync(Request((path, TooDeep)));
+        var r = await CompileOnSmallStack(Request((path, TooDeep)));
         Assert.That(r.Succeeded, Is.False);
         Assert.That(r.Assembly, Is.Null);
         Assert.That(r.Diagnostics.Select(d => (d.Code, d.Severity, d.Kind)),
