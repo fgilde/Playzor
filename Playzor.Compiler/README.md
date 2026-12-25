@@ -98,18 +98,19 @@ and a name are both read.
 * **Compile foreign code in a process of its own.** Deeply nested source (thousands of parentheses, `!`, nested lambda
   blocks, components or `@if`) can overflow the stack inside razor or roslyn, which ends the process; no `catch` and no
   cancellation token helps. Where razor or roslyn notice it in time you get the error `PLZ0001` instead, which names no
-  file, or `CS8078` from the C# parser.
+  file, or `CS8078` from the C# parser. On Linux, C# that is nested deeply enough usually ends the process and `PLZ0001`
+  is the exception: only a separate process that the host can start again protects the host.
 * How deep is too deep depends on the stack of the threads that compile: by default 1.5 MB on Windows and Alpine, on other
   Linux what `ulimit -s` says, usually 8 MB. Measured in a fresh process on .NET 10; code the runtime has optimised gets
   up to twice as deep:
 
   | Stack | Nested `<div>` in a `.razor` file | Nested parentheses in a `.cs` file |
   |---|---|---|
-  | 1.5 MB (Windows) | `PLZ0001` from about 1,250, no overflow up to 30,000 | overflow from about 1,600, `CS8078` can come before it |
-  | 8 MB (Ubuntu) | `PLZ0001` from about 9,200, no overflow up to 30,000 | overflow from about 9,400, `PLZ0001` at 20,000, overflow again at 30,000 |
+  | 1.5 MB (Windows) | `PLZ0001` from about 1,250, no overflow seen at the depths tried, up to 30,000 | overflow from about 1,600, `CS8078` can come before it |
+  | 8 MB (Ubuntu) | `PLZ0001` from about 9,200, no overflow seen at the depths tried, up to 30,000 | overflow from about 9,400 |
 * The package sets no bound on the number of files, the size of the source, memory, time, the size of the output or the
-  number of diagnostics. That is the caller's job: a worker process it can stop, and limits before and after the call.
-  Never send the text of an exception to a user, it can name a folder of the server.
+  number of diagnostics. That is the caller's job: a worker process it can stop and start again, and limits before and
+  after the call. Never send the text of an exception to a user, it can name a folder of the server.
 * The same request against the same references gives the same bytes, so a result can be hashed, compared and cached.
   `[assembly: AssemblyVersion("1.0.*")]` is an error for that reason (`CS8357`).
 * `CompileAsync` throws an `ArgumentException` for a request no compile can work with: two files with one path, a double
