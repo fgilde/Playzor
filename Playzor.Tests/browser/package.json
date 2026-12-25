@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Proof scripts of the editor, run by hand. See README.md.",
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

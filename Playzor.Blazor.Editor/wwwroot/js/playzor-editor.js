@@ -184,7 +184,7 @@ window.Playzor.Dock = window.Playzor.Dock || (function () {
         const report = () => {
             clearTimeout(timer);
             timer = 0;
-            if (dock.containerRef.isConnected) { dotNet.invokeMethodAsync('HandleLayoutChangedAsync', dock.toJSON()); }
+            if (dock.containerRef.isConnected) { dotNet.invokeMethodAsync('HandleLayoutChangedAsync', dock.toJSON()).catch(() => { }); }
         };
         const onChange = () => {
             if (leaving) { return; }
@@ -365,15 +365,19 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
         return changes.reverse();
     }
 
-    /** Where a place in the text (line and column from 0) is after the changes: with its line, or in what replaced it. */
-    function _placeAfter(before, after, changes, line, column, staysBehind) {
+    /**
+     * Where a place in the text (line and column from 0) is after the changes: with its line, or in what replaced it.
+     * With goesAlong also when its line was moved.
+     */
+    function _placeAfter(before, after, changes, line, column, staysBehind, goesAlong) {
         let shift = 0;
         for (const change of changes) {
             if (line < change.start) { break; }
             if (line >= change.end) { shift = change.newEnd - change.end; continue; }
 
-            // the shortest way may keep other lines than this one; there once before and after, it is the same line
-            const again = after.indexOf(before[line]);
+            // the shortest way may keep other lines than this one; there once before and after, it is the same line,
+            // unless it is blank
+            const again = goesAlong && before[line].trim() ? after.indexOf(before[line]) : -1;
             if (again >= 0 && after.indexOf(before[line], again + 1) < 0 && before.indexOf(before[line]) === before.lastIndexOf(before[line])) {
                 return { line: again, column: column };
             }
@@ -506,7 +510,7 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
             const placeAfter = function (line, column, isSelectionEnd) {
                 // a selection up to the start of a line ends with the line above
                 const above = isSelectionEnd && column === 1 && line > 1;
-                const place = _placeAfter(before, after, changes, above ? line - 2 : line - 1, column - 1, isSelectionEnd);
+                const place = _placeAfter(before, after, changes, above ? line - 2 : line - 1, column - 1, isSelectionEnd, true);
                 return above ? { lineNumber: place.line + (place.removed ? 1 : 2), column: 1 } : { lineNumber: place.line + 1, column: place.column + 1 };
             };
             const selections = editor.getSelections().map(function (s) {
@@ -539,7 +543,9 @@ window.Playzor.Editor = window.Playzor.Editor || (function () {
             }
             editor.setSelections(selections.map(places => monaco.Selection.fromPositions(...places.map(p => model.validatePosition(p)))));
 
-            const moved = editor.getTopForLineNumber(placeAfter(first, 1, false).lineNumber) - firstTop;
+            // the view stays where it is when its first line is moved away
+            const firstAfter = _placeAfter(before, after, changes, first - 1, 0, false, false).line + 1;
+            const moved = editor.getTopForLineNumber(firstAfter) - firstTop;
             if (moved !== 0) { editor.setScrollTop(scrollTop + moved); }
         },
         /** For an editor that is still loading; one that is up keeps what the user typed. */

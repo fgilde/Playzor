@@ -5,6 +5,8 @@
     <IsPackable>false</IsPackable>
     <!-- Playzor.Core is marked browser-only; its compiler is tested outside the browser -->
     <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <!-- scripts that are run by hand, see the readme there -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);browser/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
