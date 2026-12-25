@@ -129,6 +129,7 @@ With `CompileHandler` your code compiles, typically on a server with
 
 <PlayzorEditor Height="@("100%")"
                CompileHandler="CompileAsync"
+               PreviewUrl="https://preview.example.com/my-app"
                CompiledPreviewUrl="https://preview.example.com/my-app" />
 
 @code {
@@ -150,9 +151,83 @@ What is different in this mode:
   address resolves against the base href of the page.
 * `OnCompiled` gets a result without a `Compilation`.
 
-The browser needs no compiler then: a lazily loading host may leave out `Microsoft.CodeAnalysis*`,
-`Microsoft.AspNetCore.Razor*` and `Microsoft.AspNetCore.Mvc.Razor*` (not `Playzor.Compiler` and `Playzor.Core`).
-Compiling in the browser, and reading `CompilationDiagnostic.Severity` anywhere, needs them; use `Level`.
+Set `PreviewUrl`, the page shown before the first run, to the address of your preview page as well. Its default is
+`/user-page`: a host without that page, whose server falls back to its own start page, shows itself inside the preview
+until the first run.
+
+### The preview page
+
+The preview page is a Blazor WebAssembly app of its own that references
+[Playzor.UserComponents](https://www.nuget.org/packages/Playzor.UserComponents) and whatever the compiled code may use.
+The server compiles against its published `_framework` folder, so publish it with:
+
+```xml
+<PropertyGroup>
+  <PublishTrimmed>false</PublishTrimmed>
+  <WasmEnableWebcil>false</WasmEnableWebcil>
+  <WasmFingerprintAssets>false</WasmFingerprintAssets>
+</PropertyGroup>
+```
+
+It renders the main component itself. The stand-in of the package has that name until a compiled assembly takes its place
+(leave `AssemblyName` and `RootNamespace` of the `CompileRequest` at their defaults):
+
+```razor
+@* App.razor of the preview app, with AddMudServicesWithExtensions() in its Program.cs *@
+@using MudBlazor
+
+<MudThemeProvider />
+<MudPopoverProvider />
+<Try.UserComponents.__Main />
+```
+
+The assembly comes from your server, and the page takes it while blazor starts. Every run loads the page again, with a
+`_cb` in its address:
+
+```html
+<!-- index.html of the preview app -->
+<script src="_framework/blazor.webassembly.js" autostart="false"></script>
+<script>
+  Blazor.start({
+    loadBootResource: function (type, name, defaultUri) {
+      if (type === 'assembly' && name === 'Try.UserComponents.dll' && location.search.includes('_cb='))
+        return fetch('/compiled/latest.dll', { cache: 'no-store' })
+          .then(response => response.ok ? response : fetch(defaultUri));   // nothing compiled yet
+      return defaultUri;
+    }
+  });
+</script>
+```
+
+`/compiled/latest.dll` stands for wherever your server keeps the result of the compile, see the sample endpoint in the
+[Playzor.Compiler readme](https://www.nuget.org/packages/Playzor.Compiler).
+
+### Leaving the compiler out of the download
+
+The browser needs no compiler then. A lazily loading host marks these five assemblies in the project file of the app and
+never loads them:
+
+```xml
+<ItemGroup>
+  <BlazorWebAssemblyLazyLoad Include="Microsoft.CodeAnalysis.wasm" />
+  <BlazorWebAssemblyLazyLoad Include="Microsoft.CodeAnalysis.CSharp.wasm" />
+  <BlazorWebAssemblyLazyLoad Include="Microsoft.CodeAnalysis.Razor.wasm" />
+  <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.Razor.Language.wasm" />
+  <BlazorWebAssemblyLazyLoad Include="Microsoft.AspNetCore.Mvc.Razor.Extensions.wasm" />
+</ItemGroup>
+```
+
+Write them out: a pattern like `Microsoft.CodeAnalysis*` does not work there. With `WasmEnableWebcil=false` the ending
+is `.dll`. In a release publish of a small .NET 10 host the five are about 11.3 MB, 3.1 MB with brotli, that the browser
+then does not download. `Playzor.Compiler` and `Playzor.Core` stay.
+
+`AddPlayzor()` may stay, it loads none of the five. What needs them is compiling in the browser (an editor without
+`CompileHandler`, `CompilationService`, `RazorCompiler`) and reading `CompilationDiagnostic.Severity` anywhere; use
+`Level`.
+
+This works in a normal (trimmed) release build, not in an AOT build: with `RunAOTCompilation` and the assemblies left
+out the app does not start in 1.2.0 (a .NET problem with lazily loaded assemblies in AOT builds is part of it), so an
+AOT build keeps them.
 
 ## Without NuGet
 
@@ -247,3 +322,13 @@ With `RememberLayout` the editor starts with the first of these that there is: t
 (`PersistState`), the remembered one, `InitialLayoutJson`, the built in one. The remembered layout holds no tabs of
 files other than the main one, so sessions with other files can share it under one `StateKey`. "Save layout" in the
 layout menu is different: it stores the dock layout as it is, file paths included, also with `PersistState` off.
+
+**What comes back after a reload.** The layout the user left, closed panels, sizes and popped out panels included,
+without any further action. With `RememberLayout` it is kept from the first change on and the editor starts with it.
+With `PersistState` alone it belongs to the stored session: it is kept from the first save of the session on (a run, or
+adding, renaming, opening, closing or uploading a file) and comes back with that session, at once with
+`AutoRestoreState`, otherwise when the user restores it. A closed panel stays closed; the panels menu and "Reset layout"
+bring it back. In an editor that shows neither menu (`ToolButtons` without `PlayzorToolButtons.Panels` and
+`PlayzorToolButtons.Layout`) a layout with a closed panel is not stored with the session as a whole, so splitter
+positions and tabs opened while a panel is closed are not kept either, and such a layout stored by an older version is
+ignored at the next start. The packages panel does not count, it opens on demand.

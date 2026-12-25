@@ -32,8 +32,11 @@ You only need it in the app that renders the **preview**, next to
 </script>
 ```
 
-The snippet declares `@page "/__main"`, so the compiled component simply becomes a route of that
-app — nothing else has to be registered. Point the editor's `CompiledPreviewUrl` at it.
+A snippet the editor compiles in the browser declares `@page "/__main"`, so the compiled component simply becomes a route
+of that app — nothing else has to be registered. Point the editor's `CompiledPreviewUrl` at it.
+
+A snippet compiled on the host (`CompileHandler`) gets no `@page` line, and the boot hook above does not apply to it: see
+[Compiling on the host](https://www.nuget.org/packages/Playzor.Blazor.Editor).
 
 ## Why the name does not match the package
 

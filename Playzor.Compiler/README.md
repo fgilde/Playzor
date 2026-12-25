@@ -22,6 +22,38 @@ else foreach (var d in result.Diagnostics) Console.WriteLine($"{d.File}:{d.Line}
 `Newtonsoft.Json` among it. Either the folder of the references holds those assemblies too, or set `Usings` to the
 namespaces it does hold; otherwise every component fails.
 
+An endpoint for a host that compiles for the editor's
+[`CompileHandler`](https://www.nuget.org/packages/Playzor.Blazor.Editor). `List<CodeFile>` in and `CompileResult` out
+bind without extra JSON options.
+
+```csharp
+using Playzor.Compiler;
+using Playzor.Core;
+
+var builder = WebApplication.CreateBuilder(args);
+var app = builder.Build();
+var compiler = new RazorCompiler(new DirectoryReferenceSource("/app/preview/wwwroot/_framework"));
+byte[]? latest = null;   // one for everybody, a real host keeps one per user
+
+app.MapPost("/api/compile", async (List<CodeFile> files, CancellationToken ct) =>
+{
+    using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    limit.CancelAfter(TimeSpan.FromSeconds(30));   // the time limit of a compile
+    var request = new CompileRequest(files) { AddUiProviders = true };   // for a preview
+    var result = await Task.Run(() => compiler.CompileAsync(request, limit.Token), limit.Token);
+    if (result.Succeeded) latest = result.Assembly;
+    return result;
+});
+
+// for the preview page; the server only hands the assembly out, never load it into the server's process
+app.MapGet("/compiled/latest.dll", () => latest is null ? Results.NotFound() : Results.Bytes(latest, "application/octet-stream"));
+
+app.Run();
+```
+
+The sample compiles in the web server's process. For code of people you do not trust, compile in a process of its own,
+see [Good to know](#good-to-know).
+
 ## Public types
 
 | Type | Purpose |
@@ -51,7 +83,11 @@ and a name are both read.
 * `_Imports.razor` works per folder and adds to `Usings`.
 * No analyzers and no source generators run, so `[GeneratedRegex]`, `[JsonSerializable]` contexts and `[LoggerMessage]`
   do not compile.
-* The references must be untrimmed assemblies. Against trimmed ones ordinary async code fails with `CS0656`.
+* The references must be untrimmed assemblies. Against trimmed ones ordinary async code fails with `CS0656`. For a
+  preview, take the published `wwwroot/_framework` folder of the preview app, built with `PublishTrimmed=false` (keeps
+  the assemblies whole), `WasmEnableWebcil=false` (Webcil wraps them in `.wasm` files, and only `*.dll` is read) and
+  `WasmFingerprintAssets=false` (keeps the plain file names, by which the preview page finds
+  `Try.UserComponents.dll`).
 * Messages follow `CultureInfo.CurrentUICulture`.
 * The work is CPU-bound, so a server calls it from `Task.Run` and passes its time limit as the token.
 * Keep one compiler and one reference source for the life of the process.

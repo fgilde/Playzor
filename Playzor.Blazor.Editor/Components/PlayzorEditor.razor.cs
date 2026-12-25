@@ -170,6 +170,9 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <summary>
     /// Keeps files, open tabs and the dock layout in local storage across reloads. The layout belongs to the stored
     /// files, so it is kept from the first save of the session on (<see cref="RememberLayout"/> keeps it from the first change on).
+    /// The layout comes back as the user left it, closed panels, sizes and popped out panels included; a closed panel comes back
+    /// from the panels menu and from "Reset layout". Without the panels and the layout button in <see cref="ToolButtons"/> a
+    /// layout with a closed panel is not kept.
     /// </summary>
     [Parameter]
     public bool PersistState { get; set; } = true;
