@@ -176,7 +176,7 @@ internal sealed class EditorHost : IAsyncDisposable
 
     /// <summary>Calls a handler the markup binds to.</summary>
     public Task InvokeAsync(string handler, params object[] args) => InvokeAsync(() =>
-        (Task)typeof(PlayzorEditor).GetMethod(handler, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(Editor, args)!);
+        typeof(PlayzorEditor).GetMethod(handler, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(Editor, args) as Task ?? Task.CompletedTask);
 
     /// <summary>The live monaco instances and their text, by dom id. Nothing removes one: a dock may let go of them late.</summary>
     public Dictionary<string, string> Monaco { get; } = [];

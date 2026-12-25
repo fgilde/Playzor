@@ -70,7 +70,7 @@ turned NuGet off it fails at the start.
 | `OnFileDeleted` | – | Raised with the path of a file that was deleted or renamed, which `FilesChanged` does not tell. A handler that throws is asked again with the next save |
 | `DefaultSnippet` | MudEx sample | Content of the main file for a fresh session |
 | `DefaultPackages` | MudBlazor + MudEx | Packages a fresh session starts with |
-| `PersistState` | `true` | Keeps files, tabs and layout in local storage |
+| `PersistState` | `true` | Keeps files, tabs and layout in local storage; the layout from the first save of the files on |
 | `StateKey` | – | Storage prefix, so two editors do not share a session |
 | `SnippetStore` | from DI | `IPlayzorSnippetStore` used by save and samples |
 | `SnippetId` / `SnippetIdChanged` | – | Id of the loaded snippet, set after saving |

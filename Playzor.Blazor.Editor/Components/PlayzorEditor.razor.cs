@@ -167,7 +167,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     [Parameter]
     public bool AutoRun { get; set; }
 
-    /// <summary>Keeps files, open tabs and the dock layout in local storage across reloads.</summary>
+    /// <summary>
+    /// Keeps files, open tabs and the dock layout in local storage across reloads. The layout belongs to the stored
+    /// files, so it is kept from the first save of the session on (<see cref="RememberLayout"/> keeps it from the first change on).
+    /// </summary>
     [Parameter]
     public bool PersistState { get; set; } = true;
 
@@ -339,7 +342,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
                 _hostFiles = session.Values.ToList();
             }
 
-            _otherSessionStored = true;
+            _sessionStored = false;
             await ResetOpenEditorsAsync();
             if (replacement != _replacements) return false;
 
@@ -784,10 +787,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     private StoredSession _storedSession;
 
     /// <summary>
-    /// The session in storage, if any, is not the one on screen: it was offered, or the files were replaced since. Its
-    /// layout names the tabs of its files, so the one on screen must not take its place.
+    /// The session on screen is the one in storage: it was restored, or saved since. Before that the layout in storage
+    /// is that of other files (an offered session), or of none, and the one on screen must not take its place.
     /// </summary>
-    private bool _otherSessionStored;
+    private bool _sessionStored;
 
     /// <summary>True while a stored session was found and neither restored nor dismissed.</summary>
     public bool HasStoredSession => _storedSession != null;
@@ -821,20 +824,23 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             // with RememberLayout InitialLayoutJson is the first layout only: the one of the session comes before it,
             // and when the session has none, the start goes on to the remembered one
             var layout = RememberLayout || InitialLayoutJson == null
-                ? WithShownPanels(await Storage.GetItemAsStringAsync(_keys.Layout), openFiles, needsMainTab: true)
+                ? WithShownPanels(await Storage.GetItemAsStringAsync(_keys.Layout), openFiles, needsMainTab: true) is { } own && !HasPanelClosedForGood(own) ? own : null
                 : HostLayout(openFiles);
             if (string.IsNullOrWhiteSpace(layout) || layout == "{}")
                 layout = null;
+            // a file whose tab the layout does not have would count as open and could not be opened any more
+            if (DockLayoutJson.PanelIds(layout) is { } panels)
+                openFiles.RemoveAll(f => !panels.Contains(EditorPanelId(f)));
 
             if (!AutoRestoreState || replacements != _replacements)
             {
                 // keep it aside and let the user decide — the default snippet, or what the host has set, greets them meanwhile
                 _storedSession = new StoredSession(stored, openFiles, layout);
-                _otherSessionStored = true;
                 return false;
             }
 
             CodeFiles = stored;
+            _sessionStored = true;
             _openFiles.AddRange(openFiles);
             _initialLayoutJson = layout;
 
@@ -855,6 +861,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         _storedSession = null;
 
         if (!await ReplaceSessionAsync(session.Files.Values)) return;
+        _sessionStored = true;
 
         foreach (var path in session.OpenFiles)
             await OpenTabAsync(path);
@@ -894,10 +901,11 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         await Storage.SetItemAsync(_keys.Code, CodeFiles);
         await Storage.SetItemAsync(_keys.OpenFiles, _openFiles.Where(f => f != null).ToList());
 
-        if (!_otherSessionStored) return;
-        _otherSessionStored = false;
-        if (await ReadLayoutAsync() is { } layout) // the one in storage is that of the session before
-            await Storage.SetItemAsStringAsync(_keys.Layout, layout);
+        if (_sessionStored) return;
+        _sessionStored = true;
+        // the first save takes the layout on screen along; one in storage belongs to other files
+        if (await ReadLayoutAsync() is not { } layout || !await StoreSessionLayoutAsync(layout))
+            await Storage.RemoveItemAsync(_keys.Layout);
     }
 
     /// <summary>Tells the host about every file it has not got yet, after the reports before.</summary>
@@ -1211,7 +1219,6 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
         await OpenTabAsync(path);
         await SaveStateAsync(false);
-        await PersistLayoutAsync();
     }
 
     private async Task OpenTabAsync(string path)
@@ -1719,7 +1726,6 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         }
 
         await RefreshOpenPanelsAsync();
-        await PersistLayoutAsync();
     }
 
     private async Task PopoutPanelAsync(string id)
@@ -1759,16 +1765,11 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             _openFiles[idx] = null; // tombstone — component dispose signals removePanelById (idempotent here)
             CollectAllEditorContent();
             _ = SaveStateAsync(false);
-            _ = PersistLayoutAsync();
             StateHasChanged();
         }
     }
 
-    private async Task HandlePanelMovedAsync(DockviewMovePanelEvent e)
-    {
-        EnsureEditorAlive(e?.PanelId);
-        await PersistLayoutAsync();
-    }
+    private void HandlePanelMoved(DockviewMovePanelEvent e) => EnsureEditorAlive(e?.PanelId);
 
     private void HandleActivePanelChanged(string panelId)
     {
@@ -1829,14 +1830,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         if (_disposed || _restoringLayout || !DockLayoutJson.IsComplete(layoutJson)) return;
         try
         {
-            if (PersistState && !_otherSessionStored && !HasPanelClosedForGood(layoutJson))
-            {
-                await Storage.SetItemAsStringAsync(_keys.Layout, layoutJson);
-                // the two are read together: a tab without its file or a file without its tab would be a dead one
-                await Storage.SetItemAsync(_keys.OpenFiles, _openFiles.Where(f => f != null).ToList());
-            }
-
-            await StoreRememberedLayoutAsync(layoutJson);
+            await StoreLayoutAsync(layoutJson);
         }
         catch
         {
@@ -1859,25 +1853,23 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         }
     }
 
-    private async Task PersistLayoutAsync()
-    {
-        if (!(PersistState || RememberLayout) || await ReadLayoutAsync() is not { } json) return;
-        try
-        {
-            await StoreLayoutAsync(json);
-        }
-        catch
-        {
-            // layout persistence is best effort
-        }
-    }
-
     /// <summary>Stores a layout of the dock: with the session as it is, and for <see cref="RememberLayout"/> without its files.</summary>
     private async Task StoreLayoutAsync(string json)
     {
-        if (PersistState)
-            await Storage.SetItemAsStringAsync(_keys.Layout, json);
+        await StoreSessionLayoutAsync(json);
         await StoreRememberedLayoutAsync(json);
+    }
+
+    /// <summary>The only place that writes the layout of the session.</summary>
+    /// <returns>False when it is not to be stored: the session on screen is not the stored one, or a closed panel would never come back.</returns>
+    private async Task<bool> StoreSessionLayoutAsync(string json)
+    {
+        if (!PersistState || !_sessionStored || HasPanelClosedForGood(json)) return false;
+
+        await Storage.SetItemAsStringAsync(_keys.Layout, json);
+        // the two are read together: a tab without its file or a file without its tab would be a dead one
+        await Storage.SetItemAsync(_keys.OpenFiles, _openFiles.Where(f => f != null).ToList());
+        return true;
     }
 
     /// <summary>The main tab in a remembered layout, whatever the main file of the session is called.</summary>
@@ -1923,7 +1915,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         var shown = DockLayoutJson.Without(layoutJson, id => id.StartsWith("ed:")
             ? id != MainEditorPanelId && !openFiles.Contains(id[3..])
             : StaticPanels.TryGetValue(id, out var own) && !HasPanel(own.Panel));
-        return needsMainTab && DockLayoutJson.PanelIds(shown)?.Contains(MainEditorPanelId) != true ? null : shown;
+        return needsMainTab && !(DockLayoutJson.IsComplete(shown) && DockLayoutJson.PanelIds(shown).Contains(MainEditorPanelId)) ? null : shown;
     }
 
     /// <summary>
@@ -1962,8 +1954,15 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         Snackbar.Add($"{L["Layout saved"]}: {name}", Severity.Success);
     }
 
-    private Task ApplyNamedLayoutAsync(string name)
-        => _namedLayouts.TryGetValue(name, out var json) ? ApplyLayoutAsync(WithShownPanels(json, _openFiles, needsMainTab: true)) : Task.CompletedTask;
+    private async Task ApplyNamedLayoutAsync(string name)
+    {
+        if (!_namedLayouts.TryGetValue(name, out var json)) return;
+
+        if (WithShownPanels(json, _openFiles, needsMainTab: true) is { } shown)
+            await ApplyLayoutAsync(shown);
+        else
+            Snackbar.Add(L["This layout does not fit the files on screen."], Severity.Warning);
+    }
 
     private async Task ApplyLayoutAsync(string json, bool persist = true)
     {
@@ -1995,7 +1994,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// <summary>Puts the panels back to the layout the editor starts with, without reloading the page.</summary>
     public async Task ResetLayoutAsync()
     {
-        if (PersistState)
+        if (PersistState && _sessionStored) // else they are those of an offered session
         {
             await Storage.RemoveItemAsync(_keys.Layout);
             await Storage.RemoveItemAsync(_keys.OpenFiles);

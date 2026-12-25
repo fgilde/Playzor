@@ -110,6 +110,7 @@ public class PlayzorLocalizer : IStringLocalizer
             ["Layout"] = "Layout",
             ["Save layout"] = "Layout speichern",
             ["Layout saved"] = "Layout gespeichert",
+            ["This layout does not fit the files on screen."] = "Dieses Layout passt nicht zu den angezeigten Dateien.",
             ["Name for this layout"] = "Name für dieses Layout",
             ["Open in new window"] = "In neuem Fenster öffnen",
             ["Could not open a window — check your popup blocker."] = "Fenster konnte nicht geöffnet werden — Popup-Blocker prüfen.",

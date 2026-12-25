@@ -165,6 +165,7 @@ Object.assign(window.Playzor, {
 // change of the layout, and it is raised when a splitter is let go, not while it moves.
 window.Playzor.Dock = window.Playzor.Dock || (function () {
     const DELAY = 300; // one report for what belongs together
+    const START_LIMIT = 30000; // a dock that is not up by then has no layout events for us
     const _watches = new Map(); // dock id -> function that ends the watch
 
     // while the window of a popped out panel opens, its group is in no document
@@ -192,7 +193,7 @@ window.Playzor.Dock = window.Playzor.Dock || (function () {
         };
         // dockview closes the popped out windows when the page goes, and the page lives on until the next one answers:
         // what the user did is reported now, what happens from here on is not theirs. A page that stays (a download)
-        // goes on with the next click.
+        // goes on with the next click or key.
         const onLeave = () => {
             if (timer && subscription) { report(); }
             leaving = true;
@@ -200,19 +201,25 @@ window.Playzor.Dock = window.Playzor.Dock || (function () {
         const onStay = () => { leaving = false; };
 
         // the layout the dock starts with or puts back is no change, nor are the windows it opens for it
+        const since = Date.now();
         const start = () => {
+            timer = 0;
             if (dock.api && allPlaced(dock.api)) { subscription = dock.api.onDidLayoutChange(onChange); }
-            else { timer = setTimeout(() => { timer = 0; start(); }, 50); }
+            else if (dock.containerRef?.isConnected === false) { return; } // the dock is gone, a new one is watched anew
+            else if (Date.now() - since > START_LIMIT) { console.warn(`Playzor: the dock '${id}' did not come up, changes of its layout are not stored.`); }
+            else { timer = setTimeout(start, 50); }
         };
 
         // capture: before the listener of dockview
         window.addEventListener('beforeunload', onLeave, true);
         window.addEventListener('pointerdown', onStay, true);
+        window.addEventListener('keydown', onStay, true);
         _watches.set(id, () => {
             clearTimeout(timer);
             subscription?.dispose();
             window.removeEventListener('beforeunload', onLeave, true);
             window.removeEventListener('pointerdown', onStay, true);
+            window.removeEventListener('keydown', onStay, true);
         });
         start();
     }
