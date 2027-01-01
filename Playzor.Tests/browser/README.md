@@ -13,6 +13,13 @@ node apply-value.cjs [path of a playzor-editor.js] [seed]
 is exactly the applied one, the caret stays with its line, the view where it is, undo and redo work, also in 20000 random
 changes. The seed is printed. Ends with `ALL OK` or `n FAILED` and exits with 1 then.
 
+```
+node throttle.cjs [path of a playzor-editor.js]
+```
+
+The compile shortcut on a clock of the script: the first Ctrl+S compiles at once, one inside the second after it at the
+end of that second, never two within one second, none after dispose. Ends like `apply-value.cjs`.
+
 ## In a browser
 
 ```

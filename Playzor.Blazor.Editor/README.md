@@ -39,7 +39,7 @@ the listeners and replays them into the popout window.
 
 `playzor-editor.js` has to be the one of the same version as the assemblies. A script an update left in the browser's
 cache lacks what the new editor calls, which then fails, for example with "The value 'Playzor.Preview.navigate' is not a
-function." So give the address something that changes with the version (`js/playzor-editor.js?v=1.2.0`), or use the cache
+function." So give the address something that changes with the version (`js/playzor-editor.js?v=1.2.1`), or use the cache
 busting your host has.
 
 Two more things are needed, and the editor tells you when one is missing (not about the preview page with a

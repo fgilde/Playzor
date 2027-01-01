@@ -11,6 +11,7 @@ require.config({ paths: { 'vs': `${window.Playzor.assetRoot}/lib/monaco-editor/m
 let _dotNetInstance;
 
 const throttleLastTimeFuncNameMappings = {};
+const throttleTrailingTimers = {};
 
 // a panel that was popped out lives in another document, where document.getElementById finds
 // nothing. MudExPopoutEvents knows those windows; without it (no popout) this is just document.
@@ -99,12 +100,20 @@ function onWindowMessage(e) {
     }
 }
 
+// at most one call per time frame, and none is lost: what comes inside it runs once at its end
 function throttle(func, timeFrame, id) {
-    const now = new Date();
-    if (now - throttleLastTimeFuncNameMappings[id] >= timeFrame) {
-        func();
+    if (throttleTrailingTimers[id]) { return; } // that one runs with what is there then
 
-        throttleLastTimeFuncNameMappings[id] = now;
+    const run = () => {
+        delete throttleTrailingTimers[id];
+        throttleLastTimeFuncNameMappings[id] = Date.now();
+        func();
+    };
+    const wait = throttleLastTimeFuncNameMappings[id] + timeFrame - Date.now();
+    if (wait > 0) {
+        throttleTrailingTimers[id] = setTimeout(run, wait);
+    } else {
+        run();
     }
 }
 
@@ -112,7 +121,7 @@ Object.assign(window.Playzor, {
 
     initialize: function (dotNetInstance) {
         _dotNetInstance = dotNetInstance;
-        throttleLastTimeFuncNameMappings['compile'] = new Date();
+        throttleLastTimeFuncNameMappings['compile'] = 0;
 
         window.addEventListener('keydown', onKeyDown);
         window.addEventListener('message', onWindowMessage);
@@ -156,6 +165,8 @@ Object.assign(window.Playzor, {
     },
     dispose: function () {
         _dotNetInstance = null;
+        clearTimeout(throttleTrailingTimers['compile']); // nothing left to compile for
+        delete throttleTrailingTimers['compile'];
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('message', onWindowMessage);
     }
