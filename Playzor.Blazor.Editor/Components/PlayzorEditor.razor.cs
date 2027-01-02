@@ -498,18 +498,18 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     /// <summary>Compiles the current files and reloads the preview. Bound to the run button and ctrl+s.</summary>
     [JSInvokable]
-    public async Task TriggerCompileAsync()
-    {
-        await CompileAsync();
-        StateHasChanged();
-    }
+    public Task TriggerCompileAsync() => TriggerCompileAsync(quiet: false);
 
     /// <summary>
     /// As <see cref="TriggerCompileAsync()"/>. With <paramref name="quiet"/> for a run the user did not start: the files,
     /// the diagnostics, the preview and <see cref="OnCompiled"/> are the same, but nothing covers the panels meanwhile and
     /// errors do not bring their panel to the front.
     /// </summary>
-    public Task TriggerCompileAsync(bool quiet) => TriggerCompileAsync();
+    public async Task TriggerCompileAsync(bool quiet)
+    {
+        await CompileAsync(quiet);
+        StateHasChanged();
+    }
 
     /// <summary>Diagnostics of the last compilation.</summary>
     public IReadOnlyCollection<CompilationDiagnostic> Diagnostics { get; private set; } = Array.Empty<CompilationDiagnostic>();
@@ -1020,7 +1020,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     #region Compile and preview
 
-    private async Task CompileAsync()
+    private Task CompileAsync() => CompileAsync(quiet: false);
+
+    /// <summary>Loading belongs to the runs that are not quiet: a quiet one neither sets nor clears it.</summary>
+    private async Task CompileAsync(bool quiet)
     {
         await _filesKnown.Task; // ctrl+s works before the start is through
         if (_disposed) return;
@@ -1028,24 +1031,33 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         CollectAllEditorContent();
         await EnsureInstalledPackagesAsync();
         await SaveStateAsync();
-        Loading = true;
-        LoaderText = L["Processing"];
+        if (!quiet)
+        {
+            Loading = true;
+            LoaderText = L["Processing"];
+        }
 
         await Task.Delay(10); // ensure rendering has time to be called
         if (_disposed) return;
 
         if (CompileHandler != null)
-            await CompileOnHostAsync();
+            await CompileOnHostAsync(quiet);
         else
-            await CompileInBrowserAsync();
+            await CompileInBrowserAsync(quiet);
     }
 
     /// <summary>Lets <see cref="CompileHandler"/> compile the files as they are; the lines of its diagnostics are the user's.</summary>
-    private async Task CompileOnHostAsync()
+    private async Task CompileOnHostAsync(bool quiet)
     {
-        // the run this one overtakes may just have taken the overlay away
-        Loading = true;
-        StateHasChanged();
+        // it overtakes a run the user waits for, so it ends that one for them: with its overlay and its errors
+        if (Loading) quiet = false;
+
+        if (!quiet)
+        {
+            // the run this one overtakes may just have taken the overlay away
+            Loading = true;
+            StateHasChanged();
+        }
 
         CompileToAssemblyResult compilationResult = null;
         var succeeded = false;
@@ -1064,7 +1076,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             ReportCompileFailure(e);
         }
 
-        Loading = false;
+        if (!quiet) Loading = false;
         StateHasChanged();
         PublishDiagnosticMarkers();
 
@@ -1074,7 +1086,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             ReloadPreview();
         }
 
-        await FinishCompileAsync(compilationResult);
+        await FinishCompileAsync(compilationResult, quiet);
     }
 
     /// <summary>
@@ -1083,7 +1095,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// not need the roslyn assemblies in the browser.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private async Task CompileInBrowserAsync()
+    private async Task CompileInBrowserAsync(bool quiet)
     {
         CompileToAssemblyResult compilationResult = null;
         try
@@ -1108,7 +1120,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         }
         finally
         {
-            Loading = false;
+            if (!quiet) Loading = false;
             StateHasChanged();
         }
 
@@ -1123,7 +1135,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
             _ = VerifyPreviewAsync();
         }
 
-        await FinishCompileAsync(compilationResult);
+        await FinishCompileAsync(compilationResult, quiet);
     }
 
     private static List<CompilationDiagnostic> Sorted(IEnumerable<CompilationDiagnostic> diagnostics)
@@ -1135,13 +1147,13 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         Snackbar.Add(L["Error while compiling the code."], Severity.Error);
     }
 
-    /// <summary>Tells the host about the run, with null when it failed, and shows the errors.</summary>
-    private async Task FinishCompileAsync(CompileToAssemblyResult compilationResult)
+    /// <summary>Tells the host about the run, with null when it failed, and shows the errors unless it was quiet.</summary>
+    private async Task FinishCompileAsync(CompileToAssemblyResult compilationResult, bool quiet)
     {
         if (OnCompiled.HasDelegate)
             await OnCompiled.InvokeAsync(compilationResult);
 
-        if (ErrorsCount > 0)
+        if (!quiet && ErrorsCount > 0)
             await ShowErrorsPanelAsync();
     }
 
