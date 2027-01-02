@@ -153,13 +153,21 @@ internal sealed class EditorHost : IAsyncDisposable
     /// <summary>Gives the dock of a wide screen a script that takes every call and answers nothing; the test renderer loads none.</summary>
     public async Task<EditorHost> WithDockAsync()
     {
-        (await FindAsync<MudBlazor.Extensions.Components.MudExDockLayout>())[0].JsReference = new SilentScript();
+        (await FindAsync<MudBlazor.Extensions.Components.MudExDockLayout>())[0].JsReference = new SilentScript(DockCalls);
         return this;
     }
 
-    private sealed class SilentScript : IJSObjectReference
+    /// <summary>What was asked of the script of <see cref="WithDockAsync"/>.</summary>
+    public List<string> DockCalls { get; } = [];
+
+    private sealed class SilentScript(List<string> calls) : IJSObjectReference
     {
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args) => ValueTask.FromResult(default(TValue));
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args)
+        {
+            calls.Add(identifier);
+            return ValueTask.FromResult(default(TValue));
+        }
+
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object[] args) => InvokeAsync<TValue>(identifier, args);
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -168,6 +176,9 @@ internal sealed class EditorHost : IAsyncDisposable
     public Task<T> AddAsync<T>() where T : IComponent => _renderer.AddAsync<T>([]);
 
     public Task RunAsync() => InvokeAsync(Editor.TriggerCompileAsync);
+
+    /// <summary>A run of the host, or one of the user.</summary>
+    public Task RunAsync(bool quiet) => InvokeAsync(() => Editor.TriggerCompileAsync(quiet));
 
     public Task InvokeAsync(Func<Task> action) => _renderer.Dispatcher.InvokeAsync(action);
 

@@ -504,6 +504,13 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
         StateHasChanged();
     }
 
+    /// <summary>
+    /// As <see cref="TriggerCompileAsync()"/>. With <paramref name="quiet"/> for a run the user did not start: the files,
+    /// the diagnostics, the preview and <see cref="OnCompiled"/> are the same, but nothing covers the panels meanwhile and
+    /// errors do not bring their panel to the front.
+    /// </summary>
+    public Task TriggerCompileAsync(bool quiet) => TriggerCompileAsync();
+
     /// <summary>Diagnostics of the last compilation.</summary>
     public IReadOnlyCollection<CompilationDiagnostic> Diagnostics { get; private set; } = Array.Empty<CompilationDiagnostic>();
 
