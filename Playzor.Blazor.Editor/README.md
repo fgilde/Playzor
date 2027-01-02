@@ -39,7 +39,7 @@ the listeners and replays them into the popout window.
 
 `playzor-editor.js` has to be the one of the same version as the assemblies. A script an update left in the browser's
 cache lacks what the new editor calls, which then fails, for example with "The value 'Playzor.Preview.navigate' is not a
-function." So give the address something that changes with the version (`js/playzor-editor.js?v=1.2.1`), or use the cache
+function." So give the address something that changes with the version (`js/playzor-editor.js?v=1.2.2`), or use the cache
 busting your host has.
 
 Two more things are needed, and the editor tells you when one is missing (not about the preview page with a
@@ -333,8 +333,20 @@ registered. Ctrl+S, on a Mac also Cmd+S, saves and runs (Cmd+Shift+S and Cmd+Alt
 | `Height` / `ToolBarHeight` / `StatusBarHeight` | `100%` / `48px` / `26px` | Sizes |
 | `OnCompiled` | – | Raised after every compilation with the result |
 
-Methods: `TriggerCompileAsync()`, `GetFiles()`, `SetFilesAsync(files)`, `OpenFileAsync(path)`,
+Methods: `TriggerCompileAsync()`, `TriggerCompileAsync(quiet)`, `GetFiles()`, `SetFilesAsync(files)`, `OpenFileAsync(path)`,
 `ResetLayoutAsync()`, `ReloadPreview()`, `ApplyFileAsync(file, expected)`, `RemoveFileAsync(path, expected)`.
+
+**A run the user did not start** (since 1.2.2), for example after your code changed a file:
+
+```csharp
+await _editor.ApplyFileAsync(file);
+await _editor.TriggerCompileAsync(quiet: true);
+```
+
+It compiles as Run does, with the same diagnostics, preview and `OnCompiled`, but nothing covers the panels meanwhile,
+so clicks and keys go on reaching them, and errors do not bring their panel to the front. With `CompileHandler` the
+newer run cancels the older one as always; a quiet run that overtakes one of the user ends it for them, and the cover
+stays until then. Without `CompileHandler` both run to their end.
 
 With `RememberLayout` the editor starts with the first of these that there is: the layout of a restored session
 (`PersistState`), the remembered one, `InitialLayoutJson`, the built in one. The remembered layout holds no tabs of
