@@ -157,14 +157,14 @@ internal sealed class EditorHost : IAsyncDisposable
         return this;
     }
 
-    /// <summary>What was asked of the script of <see cref="WithDockAsync"/>.</summary>
+    /// <summary>What was asked of the script of <see cref="WithDockAsync"/>, without the options every render sends.</summary>
     public List<string> DockCalls { get; } = [];
 
     private sealed class SilentScript(List<string> calls) : IJSObjectReference
     {
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object[] args)
         {
-            calls.Add(identifier);
+            if (identifier != "setOptions") calls.Add(identifier);
             return ValueTask.FromResult(default(TValue));
         }
 
