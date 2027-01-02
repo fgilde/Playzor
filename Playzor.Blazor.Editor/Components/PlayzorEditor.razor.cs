@@ -507,7 +507,7 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
     /// </summary>
     public async Task TriggerCompileAsync(bool quiet)
     {
-        await CompileAsync(quiet);
+        await CompileFilesAsync(quiet);
         StateHasChanged();
     }
 
@@ -1020,10 +1020,10 @@ public partial class PlayzorEditor : MudExBaseComponent<PlayzorEditor>
 
     #region Compile and preview
 
-    private Task CompileAsync() => CompileAsync(quiet: false);
+    private Task CompileAsync() => CompileFilesAsync(quiet: false);
 
     /// <summary>Loading belongs to the runs that are not quiet: a quiet one neither sets nor clears it.</summary>
-    private async Task CompileAsync(bool quiet)
+    private async Task CompileFilesAsync(bool quiet)
     {
         await _filesKnown.Task; // ctrl+s works before the start is through
         if (_disposed) return;
